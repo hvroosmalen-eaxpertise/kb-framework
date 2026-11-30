@@ -1,0 +1,83 @@
+"""Figures (EurSuRA-kb #36): extraction, rendering and merge-safe splicing.
+Offline: a fake docling document stands in for a real conversion."""
+from pathlib import Path
+from types import SimpleNamespace
+
+from PIL import Image
+
+import figures
+
+
+class _Pic:
+    def __init__(self, w, h, caption="", page=1, desc=""):
+        self._img = Image.new("RGB", (w, h), "white")
+        self._caption = caption
+        self.prov = [SimpleNamespace(page_no=page)]
+        self.meta = SimpleNamespace(description=SimpleNamespace(text=desc)) if desc else None
+        self.annotations = []
+
+    def get_image(self, doc):
+        return self._img
+
+    def caption_text(self, doc):
+        return self._caption
+
+
+CFG = {**figures.DEFAULTS, "scale": 1.0, "min_px": 100}
+
+
+def test_extract_skips_small_pictures_and_numbers_in_order(tmp_path: Path):
+    doc = SimpleNamespace(pictures=[
+        _Pic(40, 40, "logo"),
+        _Pic(400, 300, "Figure 1.1 Scope 3 categories", page=3, desc="A value-chain diagram."),
+        _Pic(300, 200, "", page=7),
+    ])
+    figs = figures.extract_figures(doc, tmp_path / "f", CFG)
+    assert [f.number for f in figs] == [1, 2]
+    assert figs[0].caption == "Figure 1.1 Scope 3 categories"
+    assert figs[0].page == 3 and figs[0].description == "A value-chain diagram."
+    assert sorted(p.name for p in (tmp_path / "f").iterdir()) == ["fig-01.png", "fig-02.png"]
+
+
+def test_rerun_removes_stale_images(tmp_path: Path):
+    out = tmp_path / "f"
+    figures.extract_figures(SimpleNamespace(pictures=[_Pic(300, 300)] * 3), out, CFG)
+    figures.extract_figures(SimpleNamespace(pictures=[_Pic(300, 300)]), out, CFG)
+    assert [p.name for p in out.iterdir()] == ["fig-01.png"]
+
+
+def test_render_uses_page_relative_links(tmp_path: Path):
+    docs = tmp_path / "docs"
+    img = docs / "assets" / "figures" / "src" / "fig-01.png"
+    fig = figures.Figure(1, img, "Emission [sources]", 4, "")
+    md = figures.render_section([fig], docs / "reports" / "2026" / "src.md", "src")
+    assert "![Emission sources](../../assets/figures/src/fig-01.png)" in md
+    assert "*Figure 1 (p. 4): Emission [sources]*" in md
+    own = figures.Figure(2, img, "Figure 3.1 Value chain", 9, "")
+    assert "*Figure 3.1 Value chain (p. 9)*" in figures.render_section([own], docs / "a.md", "src")
+    assert md.startswith("<!-- figures:begin src -->") and "<!-- figures:end src -->" in md
+
+
+def test_upsert_replaces_in_place_and_is_idempotent():
+    body = "# Page\n\nText.\n"
+    s1 = "<!-- figures:begin a -->\n## Figures\nOLD\n<!-- figures:end a -->\n"
+    s2 = "<!-- figures:begin a -->\n## Figures\nNEW\n<!-- figures:end a -->\n"
+    once = figures.upsert_section(body, "a", s1)
+    twice = figures.upsert_section(once, "a", s2)
+    assert "OLD" not in twice and twice.count("figures:begin a") == 1
+    assert figures.upsert_section(twice, "a", s2) == twice
+    assert figures.upsert_section(twice, "a", "").strip() == "# Page\n\nText."
+
+
+def test_split_and_join_preserve_other_sources():
+    a = "<!-- figures:begin a -->\nA\n<!-- figures:end a -->\n"
+    b = "<!-- figures:begin b -->\nB\n<!-- figures:end b -->\n"
+    page = "# Domain\n\nBody.\n\n" + a + "\n" + b
+    body, sections = figures.split_sections(page)
+    assert "figures:" not in body and list(sections) == ["a", "b"]
+    rejoined = figures.join_sections("# Domain\n\nMerged body.\n", sections)
+    assert rejoined.index("A") < rejoined.index("B")
+
+
+def test_slug_is_url_safe():
+    assert figures.figure_slug("scope3_calculation_guidance_0[1]") == "scope3_calculation_guidance_0-1"

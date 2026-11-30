@@ -98,8 +98,17 @@ On success the pipeline:
    (broken font map) fails loud to `pipeline/failed/` rather than being hallucinated over
 2. For raw sources, rewrites the content in Wikipedia style
 3. Generates YAML frontmatter (raw), or fills gaps in authored frontmatter
-4. Writes the enriched Markdown to `docs/` in the knowledge base
-5. Merges new facts into the canonical domain `index.md` (not a parallel page)
+4. Writes the enriched Markdown to `docs/` in the knowledge base. For PDFs, every
+   meaningful picture/diagram is saved to `docs/assets/figures/<source>/fig-NN.png`
+   and listed, with caption and page number, in a code-owned **Figures** section at
+   the end of the page (EurSuRA-kb #36). Tune or disable with the `figures:` block in
+   `config/kb.yaml` (`enabled`, `scale`, `min_px`, `max_per_source`, and an optional
+   `describe: {model: qwen2.5vl:7b}` that has a local Ollama vision model describe
+   each figure). Pages ingested earlier get figures with
+   `python pipeline/backfill_figures.py --kb <kb> [--dry-run] [--only <name>]`,
+   which adds only the Figures section and never rewrites page text.
+5. Merges new facts into the canonical domain `index.md` (not a parallel page);
+   figures sections are lifted out before the LLM merge and restored after it
 6. Upserts extracted terms into `glossary.md`, kept in alphabetical order (case-insensitive)
 7. Regenerates synthesis pages, the cross-reference matrix, and the catalog
 8. Runs a warn-only deterministic lint, then commits locally (no push)

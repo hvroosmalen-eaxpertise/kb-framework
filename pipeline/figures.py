@@ -1,0 +1,251 @@
+"""
+Figures: keep the pictures and diagrams of an ingested PDF (EurSuRA-kb #36).
+
+docling detects pictures while converting a PDF, but the plain Markdown export
+replaces each one with an ``<!-- image -->`` placeholder and the image is lost.
+This module saves every meaningful figure as a PNG under
+``docs/assets/figures/<slug>/`` (committed, so the CI-built site publishes it)
+and renders a deterministic "Figures" section for the page.
+
+The section is appended by code, never written by an LLM, and is wrapped in
+marker comments so that:
+
+- re-ingesting or backfilling the same source replaces its section in place
+  (idempotent), and
+- a domain merge can lift the sections out before the LLM rewrites the page
+  body and put them back afterwards, so a merge never drops earlier figures.
+
+Config (``config/kb.yaml``), all optional::
+
+    figures:
+      enabled: true        # default true
+      scale: 2.0           # render resolution (1.0 = 72 dpi)
+      min_px: 120          # skip pictures smaller than this (logos, icons)
+      max_per_source: 60   # safety cap per PDF
+      describe:            # optional: local vision model writes a description
+        model: qwen2.5vl:7b
+        host: http://localhost:11434
+        timeout: 300
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+DEFAULTS = {
+    "enabled": True,
+    "scale": 2.0,
+    "min_px": 120,
+    "max_per_source": 60,
+    "describe": None,
+}
+
+DESCRIBE_PROMPT = (
+    "Describe this figure from a sustainability-reporting document in 2-4 "
+    "sentences. Say what kind of figure it is (diagram, chart, table, flow, "
+    "photo) and state the information it conveys, including any labels, "
+    "categories or numbers that matter. Do not speculate beyond what is shown."
+)
+
+_BEGIN = "<!-- figures:begin {slug} -->"
+_END = "<!-- figures:end {slug} -->"
+_SECTION_RE = re.compile(
+    r"\n*<!-- figures:begin (?P<slug>[^ ]+) -->.*?<!-- figures:end (?P=slug) -->\n*",
+    re.DOTALL,
+)
+
+
+@dataclass
+class Figure:
+    number: int
+    path: Path          # absolute path of the written PNG
+    caption: str
+    page: int | None
+    description: str
+
+
+# ── Config ────────────────────────────────────────────────────────────────────
+
+def resolve_figures(kb_config: dict) -> dict:
+    """Merge a KB's ``figures:`` block over the defaults."""
+    cfg = (kb_config or {}).get("figures") or {}
+    return {**DEFAULTS, **cfg}
+
+
+def figure_slug(source_name: str) -> str:
+    """A URL-safe folder name for a source's figures."""
+    slug = re.sub(r"[^a-z0-9._-]+", "-", source_name.lower()).strip("-.")
+    return slug or "source"
+
+
+def _describe_key(describe) -> tuple | None:
+    if not describe:
+        return None
+    return (describe.get("model"), describe.get("host", "http://localhost:11434"),
+            int(describe.get("timeout", 300)))
+
+
+# ── docling conversion (shared with ingest.extract_markdown) ─────────────────
+
+@lru_cache(maxsize=2)
+def convert_pdf(pdf_path: str, scale: float = 2.0, describe: tuple | None = None):
+    """Convert a PDF once with picture images kept; cached so the text and the
+    figures of one source come from a single (slow) docling run.
+
+    Raises ImportError when docling is not installed, so callers can fall back.
+    """
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+
+    opts = PdfPipelineOptions()
+    opts.generate_picture_images = True
+    opts.images_scale = scale
+    if describe:
+        from docling.datamodel.pipeline_options import PictureDescriptionApiOptions
+        model, host, timeout = describe
+        opts.enable_remote_services = True   # local Ollama only; host comes from kb.yaml
+        opts.do_picture_description = True
+        opts.picture_description_options = PictureDescriptionApiOptions(
+            url=f"{host.rstrip('/')}/v1/chat/completions",
+            params={"model": model},
+            prompt=DESCRIBE_PROMPT,
+            timeout=timeout,
+        )
+    converter = DocumentConverter(
+        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
+    return converter.convert(pdf_path).document
+
+
+def convert_for_kb(pdf_path: Path, fig_cfg: dict):
+    return convert_pdf(str(pdf_path), float(fig_cfg.get("scale", 2.0)),
+                       _describe_key(fig_cfg.get("describe")))
+
+
+# ── Extraction ────────────────────────────────────────────────────────────────
+
+def _picture_description(pic) -> str:
+    """Description text from either docling metadata API (new ``meta`` or
+    legacy ``annotations``)."""
+    meta = getattr(pic, "meta", None)
+    desc = getattr(meta, "description", None) if meta is not None else None
+    text = getattr(desc, "text", None)
+    if text:
+        return text.strip()
+    for ann in getattr(pic, "annotations", None) or []:
+        if getattr(ann, "kind", "") == "description" and getattr(ann, "text", ""):
+            return ann.text.strip()
+    return ""
+
+
+def extract_figures(doc, out_dir: Path, fig_cfg: dict) -> list[Figure]:
+    """Write each meaningful picture of a docling document to ``out_dir`` as
+    ``fig-NN.png`` and return them in reading order.
+
+    Existing ``fig-*.png`` files in ``out_dir`` are removed first so a re-run
+    never leaves stale numbering behind.
+    """
+    min_px = int(fig_cfg.get("min_px", 120))
+    cap = int(fig_cfg.get("max_per_source", 60))
+    scale = float(fig_cfg.get("scale", 2.0)) or 1.0
+
+    kept = []
+    for pic in getattr(doc, "pictures", []) or []:
+        img = pic.get_image(doc)
+        if img is None:
+            continue
+        # min_px is in PDF points (scale 1.0), independent of render scale.
+        if img.width < min_px * scale or img.height < min_px * scale:
+            continue
+        kept.append((pic, img))
+        if len(kept) >= cap:
+            break
+
+    if out_dir.exists():
+        for old in out_dir.glob("fig-*.png"):
+            old.unlink()
+    if not kept:
+        return []
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    figures = []
+    for n, (pic, img) in enumerate(kept, start=1):
+        path = out_dir / f"fig-{n:02d}.png"
+        img.save(path, format="PNG", optimize=True)
+        page = pic.prov[0].page_no if getattr(pic, "prov", None) else None
+        figures.append(Figure(
+            number=n,
+            path=path,
+            caption=" ".join((pic.caption_text(doc) or "").split()),
+            page=page,
+            description=" ".join(_picture_description(pic).split()),
+        ))
+    return figures
+
+
+# ── Rendering & page splicing ─────────────────────────────────────────────────
+
+def _alt(text: str) -> str:
+    return " ".join(re.sub(r"[\[\]]+", " ", text).split())
+
+
+def render_section(figures: list[Figure], page_path: Path, slug: str,
+                   heading: str = "Figures") -> str:
+    """Markdown for a page's figures, with image links relative to ``page_path``."""
+    if not figures:
+        return ""
+    lines = [_BEGIN.format(slug=slug), "", f"## {heading}", ""]
+    for f in figures:
+        rel = os.path.relpath(f.path, page_path.parent).replace("\\", "/")
+        label = f"Figure {f.number}"
+        where = f" (p. {f.page})" if f.page else ""
+        alt = _alt(f.caption) or f"{label} from {slug}"
+        lines.append(f"![{alt}]({rel})")
+        lines.append("")
+        if re.match(r"(?i)(fig\.?|figure)\b", f.caption):
+            # The PDF's own caption already numbers it ("Figure 1.2 ..."); don't
+            # prefix our sequence number as well.
+            lines.append(f"*{f.caption}{where}*")
+        else:
+            lines.append(f"*{label}{where}{': ' + f.caption if f.caption else ''}*")
+        lines.append("")
+        if f.description:
+            lines.append(f"> {f.description}")
+            lines.append("")
+    lines.append(_END.format(slug=slug))
+    return "\n".join(lines) + "\n"
+
+
+def split_sections(body: str) -> tuple[str, dict[str, str]]:
+    """Lift every marked figures section out of a page body.
+
+    Returns ``(body_without_sections, {slug: section_text})``.
+    """
+    sections = {}
+    for m in _SECTION_RE.finditer(body):
+        sections[m.group("slug")] = m.group(0).strip("\n") + "\n"
+    return _SECTION_RE.sub("\n\n", body).rstrip() + "\n", sections
+
+
+def upsert_section(body: str, slug: str, section: str) -> str:
+    """Replace this source's figures section in ``body``, or append it.
+
+    An empty ``section`` removes the source's existing section.
+    """
+    stripped, sections = split_sections(body)
+    if section:
+        sections[slug] = section
+    else:
+        sections.pop(slug, None)
+    return join_sections(stripped, sections)
+
+
+def join_sections(body: str, sections: dict[str, str]) -> str:
+    out = body.rstrip() + "\n"
+    for text in sections.values():
+        out += "\n" + text.rstrip("\n") + "\n"
+    return out
