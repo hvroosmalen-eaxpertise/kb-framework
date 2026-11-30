@@ -118,7 +118,12 @@ def convert_pdf(pdf_path: str, scale: float = 2.0, describe: tuple | None = None
         )
     converter = DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
-    return converter.convert(pdf_path).document
+    doc = converter.convert(pdf_path).document
+    # Text outside a figure's clip area (icon legends, numbering) is invisible
+    # in a viewer but docling extracts it; drop it before anyone reads `doc`.
+    import pdf_clean
+    pdf_clean.drop_hidden_text(doc, pdf_path)
+    return doc
 
 
 def convert_for_kb(pdf_path: Path, fig_cfg: dict):
