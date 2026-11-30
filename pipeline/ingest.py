@@ -178,6 +178,7 @@ def resolve_enrich(kb_config: dict) -> dict:
     return {
         "backends": {**DEFAULT_ENRICH["backends"], **(cfg.get("backends") or {})},
         "tasks": {**DEFAULT_ENRICH["tasks"], **(cfg.get("tasks") or {})},
+        "rewrite": dict(cfg.get("rewrite") or {}),
     }
 
 
@@ -333,10 +334,40 @@ def _tag(framework_path: Path, source_meta: str, text: str, enrich_cfg: dict) ->
     fm_yaml = fm_yaml.strip().lstrip("---").strip()
     # Local models sometimes wrap YAML in a ```yaml fence; strip it before parsing.
     fm_yaml = re.sub(r"^```(?:yaml)?\s*|\s*```$", "", fm_yaml.strip()).strip()
+    return parse_tagger_yaml(fm_yaml)
+
+
+_TAG_KEYS = ("title", "nav_title", "summary", "content_type", "domain", "sdg", "topics",
+             "status", "source_year", "language", "report_type")
+
+
+def parse_tagger_yaml(text: str) -> dict:
+    """Parse the tagger's YAML, salvaging the known keys when a local model
+    adds junk (e.g. echoes the whole article as an unquoted ``source_body:``
+    value, which breaks YAML). Falls back to a minimal draft report."""
+    text = text.split("\n---", 1)[0]          # anything after a closing --- is not YAML
     try:
-        return yaml.safe_load(fm_yaml) or {}
+        data = yaml.safe_load(text)
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if not k.startswith("source_")}
     except yaml.YAMLError:
-        return {"content_type": "report", "status": "draft"}
+        pass
+    kept, keep = [], False
+    for line in text.splitlines():
+        m = re.match(r"^([A-Za-z_]+):", line)
+        if m:
+            keep = m.group(1) in _TAG_KEYS
+        elif not re.match(r"^\s+-|^-\s|^\s{2,}\S", line):
+            keep = False
+        if keep:
+            kept.append(line)
+    try:
+        data = yaml.safe_load("\n".join(kept))
+        if isinstance(data, dict) and data:
+            return data
+    except yaml.YAMLError:
+        pass
+    return {"content_type": "report", "status": "draft"}
 
 
 def build_article(existing_fm: dict, body: str, raw_content: str,
@@ -354,11 +385,93 @@ def build_article(existing_fm: dict, body: str, raw_content: str,
         tagger_fm = _tag(framework_path, source_meta, body, enrich_cfg)
         return body, {**tagger_fm, **existing_fm}
 
-    wiki_prompt = load_agent_prompt(framework_path, "wikipedia-style")
-    article_md = enrich_call("rewrite", wiki_prompt,
-                             f"{source_meta}\n\n---\n\n{raw_content[:12000]}",
-                             enrich_cfg, label="wikipedia-style")
+    article_md = rewrite_full(raw_content, framework_path, source_meta, enrich_cfg)
     return article_md, _tag(framework_path, source_meta, article_md, enrich_cfg)
+
+
+# ── Chunked rewrite (whole source, not only its first 12K characters) ────────
+
+DEFAULT_REWRITE = {"chunk_chars": 12000, "section_words": 400, "max_chunks": None}
+_TAIL_RE = re.compile(r"(?im)^#{1,3}\s*(see also|references|notes|sources)\b")
+
+
+def split_chunks(text: str, size: int) -> list[str]:
+    """Split Markdown into chunks of at most ``size`` characters, cutting at
+    headings where possible, else at paragraph breaks, else hard."""
+    blocks = re.split(r"(?m)^(?=#{1,6} )", text)
+    pieces = []
+    for b in blocks:
+        while len(b) > size:
+            cut = b.rfind("\n\n", 0, size)
+            cut = cut if cut > size // 2 else size
+            pieces.append(b[:cut])
+            b = b[cut:]
+        if b.strip():
+            pieces.append(b)
+    chunks, cur = [], ""
+    for p in pieces:
+        if cur and len(cur) + len(p) > size:
+            chunks.append(cur)
+            cur = ""
+        cur += p
+    if cur.strip():
+        chunks.append(cur)
+    return chunks
+
+
+def _clean_section(md: str) -> str:
+    """Normalise a continuation part: drop any title, footnote definitions and
+    tail sections, and point every citation at the single source [^1]."""
+    md = re.sub(r"(?m)^# .*\n?", "", md)
+    m = _TAIL_RE.search(md)
+    if m:
+        md = md[:m.start()]
+    md = re.sub(r"(?m)^\[\^[^\]]+\]:.*\n?", "", md)
+    md = re.sub(r"\[\^[^\]]+\]", "[^1]", md)
+    return md.strip()
+
+
+def _insert_before_tail(article: str, extra: str) -> str:
+    m = _TAIL_RE.search(article)
+    if not m:
+        return article.rstrip() + "\n\n" + extra + "\n"
+    return article[:m.start()].rstrip() + "\n\n" + extra + "\n\n" + article[m.start():]
+
+
+def rewrite_full(raw_content: str, framework_path: Path, source_meta: str,
+                 enrich_cfg: dict) -> str:
+    """Rewrite the whole source Wikipedia-style.
+
+    The first chunk gets the normal rewrite (title, lead, structure,
+    references). Every later chunk is rewritten into further ``##`` sections
+    by the ``wikipedia-section`` agent and inserted before See Also /
+    References. A source that fits in one chunk behaves exactly as before.
+    ``enrich.rewrite.max_chunks`` caps the number of chunks (``None`` = all).
+    """
+    cfg = {**DEFAULT_REWRITE, **(enrich_cfg.get("rewrite") or {})}
+    chunks = split_chunks(raw_content, int(cfg["chunk_chars"]))
+    if cfg.get("max_chunks"):
+        chunks = chunks[: int(cfg["max_chunks"])]
+    wiki_prompt = load_agent_prompt(framework_path, "wikipedia-style")
+    article = enrich_call("rewrite", wiki_prompt,
+                          f"{source_meta}\n\n---\n\n{chunks[0] if chunks else ''}",
+                          enrich_cfg, label="wikipedia-style")
+    if len(chunks) <= 1:
+        return article
+
+    title = next((l[2:].strip() for l in article.splitlines() if l.startswith("# ")), "")
+    sec_prompt = load_agent_prompt(framework_path, "wikipedia-section").replace(
+        "{max_words}", str(cfg["section_words"]))
+    parts = []
+    for i, chunk in enumerate(chunks[1:], start=2):
+        out = enrich_call(
+            "rewrite", sec_prompt,
+            f"{source_meta}\nArticle title: {title}\nPart {i} of {len(chunks)}\n\n---\n\n{chunk}",
+            enrich_cfg, label=f"wikipedia-section {i}/{len(chunks)}")
+        cleaned = _clean_section(out)
+        if cleaned:
+            parts.append(cleaned)
+    return _insert_before_tail(article, "\n\n".join(parts))
 
 
 def domain_index_path(docs_root: Path, frontmatter: dict, domain_map: dict):
