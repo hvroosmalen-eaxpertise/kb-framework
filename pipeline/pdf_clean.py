@@ -130,3 +130,31 @@ def drop_hidden_text(doc, pdf_path) -> int:
     if to_delete:
         doc.delete_items(node_items=to_delete)
     return len(to_delete) + changed
+
+
+# Bullet glyphs PDFs use for list markers, incl. the replacement char and the
+# Private Use Area that symbol fonts (Wingdings, icon fonts) decode to.
+_BULLET_RE = re.compile(r"^[\s\u2022\u00b7\u2219\u25aa\u25ab\u25cf\u25cb\u25e6\u2023\u2043"
+                        r"\u25a0\u25a1\u27a2\u2013\u2014\ufffd\ue000-\uf8ff-]+(?=\S)")
+
+
+def normalize_list_markers(doc) -> int:
+    """docling keeps a list item's bullet glyph both as the item's ``marker``
+    and at the start of its text, so exports show it twice ("- · item" in
+    Markdown, "· · item" in HTML). Strip the glyph from the text and make the
+    marker a plain bullet. Numbered items ("1.", "a)") are left alone.
+    Returns the number of items changed."""
+    from docling_core.types.doc import ListItem
+
+    changed = 0
+    for item, _ in doc.iterate_items():
+        if not isinstance(item, ListItem) or getattr(item, "enumerated", False):
+            continue
+        new = _BULLET_RE.sub("", item.text, count=1)
+        if new != item.text or item.marker != "\u2022":
+            item.text = new
+            if hasattr(item, "orig"):
+                item.orig = new
+            item.marker = "•"
+            changed += 1
+    return changed

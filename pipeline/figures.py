@@ -123,6 +123,7 @@ def convert_pdf(pdf_path: str, scale: float = 2.0, describe: tuple | None = None
     # in a viewer but docling extracts it; drop it before anyone reads `doc`.
     import pdf_clean
     pdf_clean.drop_hidden_text(doc, pdf_path)
+    pdf_clean.normalize_list_markers(doc)   # no doubled bullet glyphs
     return doc
 
 
