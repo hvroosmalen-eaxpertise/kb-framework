@@ -39,7 +39,7 @@ def test_extract_content_reads_md_verbatim(tmp_path: Path):
 
 def test_extract_content_dispatches_pdf_to_extract_markdown(tmp_path: Path, monkeypatch):
     pdf = tmp_path / "src.pdf"; pdf.write_bytes(b"%PDF")
-    monkeypatch.setattr(ingest, "extract_markdown", lambda p: "EXTRACTED")
+    monkeypatch.setattr(ingest, "extract_markdown", lambda p, *a: "EXTRACTED")
     assert ingest.extract_content(pdf) == "EXTRACTED"
 
 

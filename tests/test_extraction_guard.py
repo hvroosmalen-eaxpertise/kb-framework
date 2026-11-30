@@ -41,18 +41,18 @@ def _kb(tmp_path: Path) -> dict:
     return ingest.resolve_paths(tmp_path)
 
 
-def test_ingest_source_routes_mojibake_pdf_to_failed(tmp_path, monkeypatch):
+def test_ingest_source_routes_mojibake_pdf_to_needs_ocr(tmp_path, monkeypatch):
     paths = _kb(tmp_path)
     src = tmp_path / "pipeline" / "inbox" / "broken.pdf"
     src.write_bytes(b"%PDF-1.4 fake")
-    monkeypatch.setattr(ingest, "extract_content", lambda p: _MOJIBAKE)
+    monkeypatch.setattr(ingest, "extract_content", lambda p, *a: _MOJIBAKE)
     monkeypatch.setattr(ingest, "call_claude",
                         lambda *a, **k: pytest.fail("must not enrich mojibake"))
 
     with pytest.raises(RuntimeError, match="unreadable extraction"):
         ingest.ingest_source(src, paths, tmp_path, {"domains": {}})
 
-    assert (paths["failed"] / "broken.pdf").exists()      # fail-loud, routed aside
+    assert (paths["needs_ocr"] / "broken.pdf").exists()   # fail-loud, routed to OCR queue (#11)
     assert not src.exists()
 
 

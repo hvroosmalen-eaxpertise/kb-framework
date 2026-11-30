@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 
 import usage
 import mkdocs_yaml
+import figures
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
@@ -52,7 +53,7 @@ def log(log_file: Path, level: str, message: str):
 
 # ── PDF extraction ─────────────────────────────────────────────────────────────
 
-def extract_markdown(pdf_path: Path) -> str:
+def extract_markdown(pdf_path: Path, fig_cfg: dict | None = None) -> str:
     """Convert PDF to raw Markdown.
 
     Primary: docling (preserves tables as pipe tables, keeps heading hierarchy
@@ -60,11 +61,14 @@ def extract_markdown(pdf_path: Path) -> str:
     environment without docling still ingests at today's quality. See
     EurSuRA-kb/specs/2026-10-22-pdf-extractor-eval-results.md for the
     comparison that picked docling.
+
+    The docling run keeps picture images (EurSuRA-kb #36) and is cached, so
+    ``figures.extract_figures`` reuses the same conversion instead of paying
+    for a second one.
     """
     try:
-        from docling.document_converter import DocumentConverter
-        result = DocumentConverter().convert(str(pdf_path))
-        return result.document.export_to_markdown()
+        doc = figures.convert_for_kb(pdf_path, fig_cfg or figures.DEFAULTS)
+        return doc.export_to_markdown()
     except ImportError:
         pass
 
@@ -79,15 +83,15 @@ def extract_markdown(pdf_path: Path) -> str:
     raise RuntimeError("No PDF extraction tool available. Install docling or pypdf.")
 
 
-def extract_content(src_path: Path) -> str:
+def extract_content(src_path: Path, fig_cfg: dict | None = None) -> str:
     """Raw Markdown for a source, dispatched by extension.
 
-    `.pdf` → marker/pypdf extraction; `.md` → the file *is* the content;
+    `.pdf` → docling/pypdf extraction; `.md` → the file *is* the content;
     anything else is unsupported and routed to failed/ by the caller.
     """
     suffix = src_path.suffix.lower()
     if suffix == ".pdf":
-        return extract_markdown(src_path)
+        return extract_markdown(src_path, fig_cfg)
     if suffix == ".md":
         return src_path.read_text(encoding="utf-8")
     raise RuntimeError(f"Unsupported source type: {src_path.suffix} ({src_path.name})")
@@ -532,19 +536,44 @@ def _append_changelog(changelog: Path, pdf_name: str, out_path: Path, docs_root:
     changelog.write_text(text, encoding="utf-8")
 
 
+# ── Figures (EurSuRA-kb #36) ─────────────────────────────────────────────────
+
+def _figures_section(src_path: Path, out_path: Path, paths: dict, fig_cfg: dict,
+                     slug: str, heading: str, ingest_log: Path) -> str:
+    """Save a PDF's figures under docs/assets/figures/<slug>/ and return the
+    Markdown section for ``out_path``. Never fails the ingest: any problem is
+    logged and the page is written without figures."""
+    if src_path.suffix.lower() != ".pdf" or not fig_cfg.get("enabled", True):
+        return ""
+    try:
+        doc = figures.convert_for_kb(src_path, fig_cfg)
+        out_dir = paths["docs"] / "assets" / "figures" / slug
+        figs = figures.extract_figures(doc, out_dir, fig_cfg)
+    except ImportError:
+        log(ingest_log, "WARN", f"FIGURES_SKIP {src_path.name}: docling not installed")
+        return ""
+    except Exception as e:
+        log(ingest_log, "WARN", f"FIGURES_SKIP {src_path.name}: {e}")
+        return ""
+    log(ingest_log, "INFO", f"FIGURES {len(figs)} saved for {src_path.name}")
+    return figures.render_section(figs, out_path, slug, heading)
+
+
 # ── Main ingest ────────────────────────────────────────────────────────────────
 
 def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: dict):
     ingest_log  = paths["logs"] / "ingestion.log"
     enrich_log  = paths["logs"] / "enrichment.log"
     source_name = src_path.stem.lower().replace(" ", "-")
+    fig_slug    = figures.figure_slug(source_name)
     enrich_cfg  = resolve_enrich(kb_config)
 
     log(ingest_log, "INFO", f"START {src_path.name}")
 
     try:
-        # 1. Extract raw content (PDF → marker/pypdf; MD → verbatim)
-        raw_content = extract_content(src_path)
+        # 1. Extract raw content (PDF → docling/pypdf; MD → verbatim)
+        fig_cfg = figures.resolve_figures(kb_config)
+        raw_content = extract_content(src_path, fig_cfg)
         size_k = len(raw_content) // 1000
         log(ingest_log, "INFO", f"EXTRACTED {size_k}K chars from {src_path.name}")
         if size_k > 500:
@@ -591,18 +620,29 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
         if target_index is not None and target_index.exists():
             # Mergeable type with an existing canonical page → grow that page.
             existing_fm, existing_body = split_frontmatter(target_index.read_text(encoding="utf-8"))
+            # Figures sections are code-owned: lift them out so the LLM merge
+            # cannot drop or garble them, and put them back afterwards.
+            existing_body, fig_sections = figures.split_sections(existing_body)
             merged_body = merge_into_domain(framework_path, existing_body, article_md, source_meta, enrich_cfg)
             merged_fm   = merge_frontmatter(existing_fm, frontmatter, src_path.name)
+            out_path    = target_index
+            fig_sections.pop(fig_slug, None)
+            new_section = _figures_section(src_path, out_path, paths, fig_cfg, fig_slug,
+                                           f"Figures from {frontmatter.get('title') or src_path.stem}",
+                                           ingest_log)
+            if new_section:
+                fig_sections[fig_slug] = new_section
             fm_block      = "---\n" + yaml.dump(merged_fm, allow_unicode=True, sort_keys=False) + "---\n\n"
-            final_content = fm_block + merged_body
-            out_path      = target_index
+            final_content = fm_block + figures.join_sections(merged_body, fig_sections)
             log(enrich_log, "INFO", f"MERGED {src_path.name} → {out_path.name}")
         else:
             # New domain page, or a standalone type (report/term) → write fresh.
-            fm_block      = "---\n" + yaml.dump(frontmatter, allow_unicode=True, sort_keys=False) + "---\n\n"
-            final_content = fm_block + article_md
             out_path      = target_index if target_index is not None \
                 else determine_output_path(paths["docs"], frontmatter, source_name)
+            new_section   = _figures_section(src_path, out_path, paths, fig_cfg, fig_slug,
+                                             "Figures", ingest_log)
+            fm_block      = "---\n" + yaml.dump(frontmatter, allow_unicode=True, sort_keys=False) + "---\n\n"
+            final_content = fm_block + figures.upsert_section(article_md, fig_slug, new_section)
 
         # 5. Write to docs
         out_path.parent.mkdir(parents=True, exist_ok=True)
