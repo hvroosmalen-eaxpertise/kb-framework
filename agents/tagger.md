@@ -30,7 +30,7 @@ Rules:
 - summary: 2-4 sentences, Wikipedia lead style, neutral tone
 - content_type: one of standard | directive | framework | report | term | model
 - domain: one or more of ESRS | CSRD | EU-Taxonomy | SDG | GRI | TCFD | ISSB
-- sdg: list only SDG goals explicitly referenced (e.g. SDG-13, SDG-15)
+- sdg: list SDG goals explicitly referenced (e.g. SDG-13, SDG-15); if none are apparent, use ["Generic"]
 - topics: 3-8 lowercase hyphenated keywords from the article content
 - status: always "draft" for new ingestions
 - Return only the YAML block, no explanation
