@@ -41,6 +41,7 @@ DEFAULTS = {
     "scale": 2.0,
     "min_px": 120,
     "max_per_source": 60,
+    "full_page": 0.8,    # a captionless picture covering this share of its page is decoration
     "describe": None,
 }
 
@@ -148,6 +149,34 @@ def _picture_description(pic) -> str:
     return ""
 
 
+def _page_share(pic, doc) -> tuple[float, int | None]:
+    """Share of its page's area that a picture covers, and the page number."""
+    if not getattr(pic, "prov", None):
+        return 0.0, None
+    prov = pic.prov[0]
+    page = (getattr(doc, "pages", None) or {}).get(prov.page_no)
+    if page is None or not page.size.width or not page.size.height:
+        return 0.0, prov.page_no
+    b = prov.bbox
+    area = max(b.r - b.l, 0) * max(b.t - b.b, 0)
+    return min(area / (page.size.width * page.size.height), 1.0), prov.page_no
+
+
+def is_decorative(caption: str, frac: float, page_no, first_page, last_page,
+                  full_page: float = 0.8) -> bool:
+    """True for artwork that is not a figure of the document.
+
+    A picture with no caption is decoration when it covers most of its page
+    (section-opener photos) or sits on the first or last page (cover and
+    back-cover artwork). A captioned picture is always kept.
+    """
+    if caption:
+        return False
+    if frac >= full_page:
+        return True
+    return page_no is not None and page_no in (first_page, last_page)
+
+
 def extract_figures(doc, out_dir: Path, fig_cfg: dict) -> list[Figure]:
     """Write each meaningful picture of a docling document to ``out_dir`` as
     ``fig-NN.png`` and return them in reading order.
@@ -159,6 +188,10 @@ def extract_figures(doc, out_dir: Path, fig_cfg: dict) -> list[Figure]:
     cap = int(fig_cfg.get("max_per_source", 60))
     scale = float(fig_cfg.get("scale", 2.0)) or 1.0
 
+    full_page = float(fig_cfg.get("full_page", 0.8))
+    page_nos = sorted((getattr(doc, "pages", None) or {}).keys())
+    first_page, last_page = (page_nos[0], page_nos[-1]) if page_nos else (None, None)
+
     kept = []
     for pic in getattr(doc, "pictures", []) or []:
         img = pic.get_image(doc)
@@ -166,6 +199,10 @@ def extract_figures(doc, out_dir: Path, fig_cfg: dict) -> list[Figure]:
             continue
         # min_px is in PDF points (scale 1.0), independent of render scale.
         if img.width < min_px * scale or img.height < min_px * scale:
+            continue
+        caption = " ".join((pic.caption_text(doc) or "").split())
+        frac, page_no = _page_share(pic, doc)
+        if is_decorative(caption, frac, page_no, first_page, last_page, full_page):
             continue
         kept.append((pic, img))
         if len(kept) >= cap:
