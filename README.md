@@ -101,8 +101,11 @@ On success the pipeline:
 4. Writes the enriched Markdown to `docs/` in the knowledge base. For PDFs, every
    meaningful picture/diagram is saved to `docs/assets/figures/<source>/fig-NN.png`
    and listed, with caption and page number, in a code-owned **Figures** section at
-   the end of the page (EurSuRA-kb #36). Tune or disable with the `figures:` block in
-   `config/kb.yaml` (`enabled`, `scale`, `min_px`, `max_per_source`, and an optional
+   the end of the page (EurSuRA-kb #36). Pictures with no caption are treated as
+   decoration and skipped when they cover most of their page (`full_page`, default
+   0.8) or sit on the first or last page (cover and back-cover art); captioned
+   pictures are always kept. Tune or disable with the `figures:` block in
+   `config/kb.yaml` (`enabled`, `scale`, `min_px`, `max_per_source`, `full_page`, and an optional
    `describe: {model: qwen2.5vl:7b}` that has a local Ollama vision model describe
    each figure). Pages ingested earlier get figures with
    `python pipeline/backfill_figures.py --kb <kb> [--dry-run] [--only <name>]`,
