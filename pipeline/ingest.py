@@ -474,6 +474,64 @@ def rewrite_full(raw_content: str, framework_path: Path, source_meta: str,
     return _insert_before_tail(article, "\n\n".join(parts))
 
 
+def _domain_key(s: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(s).upper())
+
+
+# Spellings local models use for configured domain tags.
+_DOMAIN_ALIASES = {"GHGPROTOCOL": "GHG", "GREENHOUSEGASPROTOCOL": "GHG",
+                   "UNSDGS": "SDG", "SDGS": "SDG", "SUSTAINABLEDEVELOPMENTGOALS": "SDG",
+                   "EUTAXONOMY": "EU-TAXONOMY", "TAXONOMY": "EU-TAXONOMY"}
+
+
+def normalize_domains(domains, domain_map: dict) -> list:
+    """Map the tagger's domain strings onto the KB's configured tags
+    ("GHG Protocol" → GHG, "EU Taxonomy" → EU-TAXONOMY). Unknown values are
+    kept as written; duplicates are dropped; order is preserved."""
+    if not domains:
+        return []
+    if isinstance(domains, str):
+        domains = [domains]
+    by_key = {_domain_key(k): k for k in domain_map}
+    out = []
+    for d in domains:
+        key = _domain_key(d)
+        tag = by_key.get(key) or by_key.get(_domain_key(_DOMAIN_ALIASES.get(key, ""))) or str(d)
+        if tag not in out:
+            out.append(tag)
+    return out
+
+
+def decide_placement(frontmatter: dict, article_md: str, kb_config: dict,
+                     log_file: Path | None = None, name: str = "") -> None:
+    """Give a source its own report page instead of merging it into a domain
+    page when merging would lose content or put it in the wrong place.
+
+    - A long article (more than ``merge.max_article_chars``, default 8000 —
+      what the merge step can take in) becomes a report: its domain tags still
+      list it under "Sources & further reading" on the domain pages.
+    - A "standard"/"framework"/"directive" without a recognised domain also
+      becomes a report (avoids paths like docs/standards/standards/).
+    Changes ``frontmatter`` in place and keeps the tagger's type as
+    ``source_type``.
+    """
+    ctype = frontmatter.get("content_type")
+    if ctype not in MERGEABLE_TYPES:
+        return
+    domains = {k.upper() for k in (kb_config.get("domains") or {})}
+    known = [d for d in frontmatter.get("domain") or [] if str(d).upper() in domains]
+    limit = int(((kb_config.get("merge") or {}).get("max_article_chars")) or 8000)
+    reason = ("article longer than the merge limit" if len(article_md) > limit
+              else "no recognised domain" if not known else "")
+    if not reason:
+        return
+    frontmatter["source_type"] = ctype
+    frontmatter["content_type"] = "report"
+    frontmatter.setdefault("report_type", "standards-guidance")
+    if log_file is not None:
+        log(log_file, "INFO", f"OWN_PAGE {name}: {ctype} → report ({reason})")
+
+
 def domain_index_path(docs_root: Path, frontmatter: dict, domain_map: dict):
     """The canonical index.md a mergeable article should fold into, or None."""
     if frontmatter.get("content_type") not in MERGEABLE_TYPES:
@@ -729,6 +787,8 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
 
         # 4. Determine target and assemble content (Layer 1: domain merge)
         domain_map = {k.upper(): v for k, v in (kb_config.get("domains") or {}).items()}
+        frontmatter["domain"] = normalize_domains(frontmatter.get("domain"), domain_map)
+        decide_placement(frontmatter, article_md, kb_config, enrich_log, src_path.name)
         target_index = domain_index_path(paths["docs"], frontmatter, domain_map)
         if target_index is not None and target_index.exists():
             # Mergeable type with an existing canonical page → grow that page.
