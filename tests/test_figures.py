@@ -81,3 +81,24 @@ def test_split_and_join_preserve_other_sources():
 
 def test_slug_is_url_safe():
     assert figures.figure_slug("scope3_calculation_guidance_0[1]") == "scope3_calculation_guidance_0-1"
+
+
+def test_is_decorative_drops_captionless_full_page_art():
+    from pipeline.figures import is_decorative
+    # section-opener photo: no caption, covers 88% of its page
+    assert is_decorative("", 0.88, 9, 1, 152, 0.8)
+
+
+def test_is_decorative_drops_cover_and_back_cover_art():
+    from pipeline.figures import is_decorative
+    # cover artwork on page 1 and a small icon on the last page, no captions
+    assert is_decorative("", 0.32, 1, 1, 152, 0.8)
+    assert is_decorative("", 0.04, 152, 1, 152, 0.8)
+
+
+def test_is_decorative_keeps_captioned_and_inner_pictures():
+    from pipeline.figures import is_decorative
+    # a captioned full-page picture is a real figure
+    assert not is_decorative("Figure 5.1 Example", 0.9, 30, 1, 152, 0.8)
+    # an uncaptioned small picture in the middle of the document is kept
+    assert not is_decorative("", 0.1, 60, 1, 152, 0.8)
