@@ -42,3 +42,21 @@ def test_merge_limit_is_configurable_and_reports_untouched():
     rep = {"content_type": "report", "domain": [], "report_type": "academic"}
     ingest.decide_placement(rep, "x" * 50000, CFG)
     assert rep == {"content_type": "report", "domain": [], "report_type": "academic"}
+
+
+def test_unknown_type_becomes_report_under_reports(tmp_path):
+    fm = {"content_type": "guidance", "domain": ["GHG"], "source_year": 2013}
+    ingest.decide_placement(fm, "short", CFG)
+    assert fm["content_type"] == "report" and fm["source_type"] == "guidance"
+    out = ingest.determine_output_path(tmp_path, fm, "scope3")
+    assert out == tmp_path / "reports" / "2013" / "scope3.md"
+
+
+def test_missing_type_becomes_report_and_known_types_untouched():
+    fm = {"domain": []}
+    ingest.decide_placement(fm, "short", CFG)
+    assert fm["content_type"] == "report"
+    for t in ("term", "model", "report"):
+        fm = {"content_type": t, "domain": []}
+        ingest.decide_placement(fm, "short", CFG)
+        assert fm["content_type"] == t and "source_type" not in fm

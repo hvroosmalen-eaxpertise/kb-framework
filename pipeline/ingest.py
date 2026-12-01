@@ -291,6 +291,8 @@ def determine_output_path(docs_root: Path, frontmatter: dict, source_name: str) 
 # ── Domain merge (Layer 1) ──────────────────────────────────────────────────────
 
 MERGEABLE_TYPES = {"standard", "directive", "framework"}
+# Types the tagger may return (agents/tagger.md); anything else becomes a report.
+KNOWN_TYPES = MERGEABLE_TYPES | {"report", "term", "model"}
 
 
 def split_frontmatter(text: str):
@@ -516,6 +518,15 @@ def decide_placement(frontmatter: dict, article_md: str, kb_config: dict,
     ``source_type``.
     """
     ctype = frontmatter.get("content_type")
+    if ctype not in KNOWN_TYPES:
+        # A type the tagger invented (e.g. "guidance") has no folder of its
+        # own and would land in docs/ itself: treat it as a report.
+        if ctype:
+            frontmatter["source_type"] = ctype
+        frontmatter["content_type"] = "report"
+        if log_file is not None:
+            log(log_file, "INFO", f"OWN_PAGE {name}: unknown type {ctype!r} → report")
+        return
     if ctype not in MERGEABLE_TYPES:
         return
     domains = {k.upper() for k in (kb_config.get("domains") or {})}
