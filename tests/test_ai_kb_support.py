@@ -105,3 +105,124 @@ def test_ensure_year_index_keeps_existing_page(tmp_path: Path):
     index.parent.mkdir(parents=True); index.write_text("hand-written", encoding="utf-8")
     ingest.ensure_year_index(tmp_path, "2026")
     assert index.read_text(encoding="utf-8") == "hand-written"
+
+
+# ── verbatim sources ─────────────────────────────────────────────────────────
+
+def test_is_verbatim_source_is_opt_in_per_kb():
+    docx = Path("a.docx")
+    assert not ingest.is_verbatim_source(docx, {})
+    assert not ingest.is_verbatim_source(docx, None)
+    assert ingest.is_verbatim_source(docx, {"ingest": {"verbatim": ["docx"]}})
+    assert ingest.is_verbatim_source(Path("B.DOCX"), {"ingest": {"verbatim": [".docx"]}})
+    assert not ingest.is_verbatim_source(Path("a.pdf"), {"ingest": {"verbatim": ["docx"]}})
+
+
+def test_build_article_verbatim_keeps_text_and_only_tags(monkeypatch):
+    calls = []
+
+    def fake_claude(system_prompt, user_content, **k):
+        calls.append(system_prompt)
+        return "title: T\ncontent_type: report\ndomain: []\nstatus: draft\n"
+
+    monkeypatch.setattr(ingest, "call_claude", fake_claude)
+    monkeypatch.setattr(ingest, "rewrite_full",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no rewrite")))
+    body = "# Framework\n\nAll eight areas, every action point.\n"
+    article_md, fm = ingest.build_article({}, body, body, FW, "meta", ingest.resolve_enrich({}),
+                                           {"domains": {}}, verbatim=True)
+    assert article_md == body
+    assert fm["title"] == "T"
+    assert len(calls) == 1                      # the tagger only
+
+
+# ── inline images (verbatim sources) ─────────────────────────────────────────
+
+import figures
+
+
+class _Img:
+    def __init__(self, w, h): self.width, self.height = w, h
+    def save(self, path, format=None): Path(path).write_bytes(b"png")
+
+
+class _Pic:
+    def __init__(self, img, caption=""): self._img, self._cap = img, caption
+    def get_image(self, doc): return self._img
+    def caption_text(self, doc): return self._cap
+
+
+class _Doc:
+    pages = None
+    def __init__(self, pics): self.pictures = pics
+
+
+def test_inline_images_puts_pictures_back_in_place(tmp_path: Path):
+    md = "# T\n\nBefore.\n\n<!-- image -->\n\nMiddle.\n\n<!-- image -->\n\nAfter <!-- image -->\n"
+    doc = _Doc([_Pic(_Img(400, 300), "Process flow"), _Pic(_Img(16, 16)), _Pic(_Img(500, 500))])
+    page = tmp_path / "docs" / "reports" / "2026" / "a.md"
+    out_dir = tmp_path / "docs" / "assets" / "figures" / "a"
+    result = figures.inline_images(md, doc, out_dir, page, {"min_px": 120})
+    assert "![Process flow](../../assets/figures/a/fig-01.png)\n\n*Process flow*" in result
+    assert "fig-02.png" in result.split("After")[1]      # the icon was skipped, numbering continues
+    assert "<!-- image -->" not in result
+    assert result.index("Before") < result.index("fig-01") < result.index("Middle")
+    assert sorted(p.name for p in out_dir.iterdir()) == ["fig-01.png", "fig-02.png"]
+
+
+def test_extract_docx_keeps_images_inline(tmp_path: Path):
+    pytest.importorskip("docling")
+    docx_mod = pytest.importorskip("docx")
+    PIL = pytest.importorskip("PIL.Image")
+    png = tmp_path / "pic.png"; PIL.new("RGB", (300, 200), "red").save(png)
+    d = docx_mod.Document()
+    d.add_paragraph("Text before the diagram.")
+    d.add_picture(str(png))
+    d.add_paragraph("Text after the diagram.")
+    src = tmp_path / "b.docx"; d.save(src)
+    md = ingest.extract_docx(src)
+    assert figures.IMAGE_PLACEHOLDER in md
+    page = tmp_path / "docs" / "reports" / "2026" / "b.md"
+    out = figures.inline_images(md, figures.convert_docx(str(src)),
+                                tmp_path / "docs" / "assets" / "figures" / "b", page, {"min_px": 120})
+    assert "../../assets/figures/b/fig-01.png" in out
+    assert out.index("before") < out.index("fig-01") < out.index("after")
+
+
+# ── year overview with summaries ─────────────────────────────────────────────
+
+def test_upsert_year_summary_adds_sorts_and_replaces(tmp_path: Path):
+    docs = tmp_path
+    year_dir = docs / "reports" / "2026"; year_dir.mkdir(parents=True)
+    ingest.upsert_year_summary(docs, "2026", year_dir / "b.md", "Beta", "About beta.")
+    ingest.upsert_year_summary(docs, "2026", year_dir / "a.md", "Alpha", "About alpha.")
+    ingest.upsert_year_summary(docs, "2026", year_dir / "b.md", "Beta", "New beta summary.")
+    text = (year_dir / "index.md").read_text(encoding="utf-8")
+    assert text.startswith("---\ntitle: Reports — 2026")
+    assert text.index("[Alpha](a.md)") < text.index("[Beta](b.md)")
+    assert "New beta summary." in text and "About beta." not in text
+    assert text.count("### [") == 2
+
+
+def test_upsert_year_summary_keeps_hand_written_text(tmp_path: Path):
+    index = tmp_path / "reports" / "2025" / "index.md"
+    index.parent.mkdir(parents=True)
+    index.write_text("---\ntitle: R\n---\n\n# R\n\nMy own intro.\n", encoding="utf-8")
+    ingest.upsert_year_summary(tmp_path, "2025", index.parent / "x.md", "X", "Sum.")
+    text = index.read_text(encoding="utf-8")
+    assert "My own intro." in text and "### [X](x.md)\n\nSum." in text
+
+
+def test_glossary_written_without_trailing_whitespace(tmp_path: Path, monkeypatch):
+    paths = {"docs": tmp_path}
+    monkeypatch.setattr(ingest, "enrich_call",
+                        lambda *a, **k: "### Agent   \n\n**Definition:** A thing.  \n\n---\n")
+    monkeypatch.setattr(ingest, "load_agent_prompt", lambda fw, n: n)
+    ingest.enrich_glossary(paths, FW, "body", "meta", tmp_path / "log", {})
+    assert not any(l != l.rstrip() for l in (tmp_path / "glossary.md").read_text(encoding="utf-8").split("\n"))
+
+
+def test_parse_tagger_yaml_keeps_source_year_only():
+    fm = ingest.parse_tagger_yaml("title: T\nsource_year: 2025\nsource_body: X\nsource_file: f.pdf\n")
+    assert fm["source_year"] == 2025
+    assert "source_body" not in fm and "source_file" not in fm

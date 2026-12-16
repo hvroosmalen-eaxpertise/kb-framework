@@ -108,10 +108,10 @@ def extract_docx(docx_path: Path) -> str:
     headings and tables. There is no fallback: without docling the source
     fails loud to pipeline/failed/."""
     try:
-        from docling.document_converter import DocumentConverter
+        doc = figures.convert_docx(str(docx_path))
     except ImportError as e:
         raise RuntimeError("Word (.docx) sources need docling: pip install docling") from e
-    return DocumentConverter().convert(str(docx_path)).document.export_to_markdown()
+    return doc.export_to_markdown()
 
 
 def discover_sources(inbox: Path, file_arg: str | None):
@@ -397,7 +397,10 @@ def parse_tagger_yaml(text: str) -> dict:
     try:
         data = yaml.safe_load(text)
         if isinstance(data, dict):
-            return {k: v for k, v in data.items() if not k.startswith("source_")}
+            # source_* fields are set by code, except the publication year,
+            # which only the tagger can read from the document.
+            return {k: v for k, v in data.items()
+                    if not str(k).startswith("source_") or k == "source_year"}
     except yaml.YAMLError:
         pass
     kept, keep = [], False
@@ -418,21 +421,41 @@ def parse_tagger_yaml(text: str) -> dict:
     return {"content_type": "report", "status": "draft"}
 
 
+def is_verbatim_source(src_path: Path, kb_config: dict | None) -> bool:
+    """True when the KB keeps this source type's text as-is (no rewrite).
+
+    Opt-in per KB in ``config/kb.yaml``::
+
+        ingest:
+          verbatim: [docx]      # extensions, with or without the dot
+
+    Without the setting every source is rewritten as before.
+    """
+    exts = ((kb_config or {}).get("ingest") or {}).get("verbatim") or []
+    wanted = {("." + str(e).lower().lstrip(".")) for e in exts}
+    return src_path.suffix.lower() in wanted
+
+
 def build_article(existing_fm: dict, body: str, raw_content: str,
                   framework_path: Path, source_meta: str, enrich_cfg: dict,
-                  kb_config: dict | None = None):
+                  kb_config: dict | None = None, verbatim: bool = False):
     """Produce ``(article_md, frontmatter)`` for a source.
 
     Authored MD (leading frontmatter present) is preserved verbatim and the
     tagger only fills missing required fields — the author always wins on
-    conflicts. Raw content (no frontmatter) is rewritten Wikipedia-style and
-    fully tagged, exactly as PDFs have always been handled.
+    conflicts. A ``verbatim`` source (see ``is_verbatim_source``) keeps its
+    extracted text and is only tagged. Other raw content (no frontmatter) is
+    rewritten Wikipedia-style and fully tagged, exactly as PDFs have always
+    been handled.
     """
     if existing_fm:
         if has_required_fm(existing_fm):
             return body, dict(existing_fm)
         tagger_fm = _tag(framework_path, source_meta, body, enrich_cfg, kb_config)
         return body, {**tagger_fm, **existing_fm}
+
+    if verbatim:
+        return body, _tag(framework_path, source_meta, body, enrich_cfg, kb_config)
 
     article_md = rewrite_full(raw_content, framework_path, source_meta, enrich_cfg)
     return article_md, _tag(framework_path, source_meta, article_md, enrich_cfg, kb_config)
@@ -677,6 +700,7 @@ def enrich_glossary(paths: dict, framework_path: Path, article_md: str, source_m
     if "###" not in entries:
         return
     merged = upsert_glossary(glossary.read_text(encoding="utf-8"), entries)
+    merged = "\n".join(line.rstrip() for line in merged.split("\n"))
     glossary.write_text(merged, encoding="utf-8")
     count = len(re.findall(r"(?m)^### ", entries))
     log(enrich_log, "INFO", f"GLOSSARY_UPSERT {count} entries")
@@ -698,6 +722,37 @@ def ensure_year_index(docs_root: Path, year: str) -> Path:
             f"# Reports — {year}\n\n"
             f"Source documents from {year}, each summarised into its own report page.\n",
             encoding="utf-8")
+    return index
+
+
+_SUMMARY_BEGIN = "<!-- reports:begin -->"
+_SUMMARY_END = "<!-- reports:end -->"
+_SUMMARY_ENTRY = re.compile(r"^### \[(?P<title>[^\n]*)\]\((?P<file>[^)]+)\)\n\n(?P<summary>.*?)(?=^### |\Z)",
+                            re.M | re.S)
+
+
+def upsert_year_summary(docs_root: Path, year: str, page: Path, title: str, summary: str) -> Path:
+    """Add or replace a report's entry (title link + short summary) on its
+    year's overview page, ``reports/<year>/index.md``.
+
+    The entries live between marker comments and are kept sorted by title, so
+    re-ingesting a source replaces its entry. Text outside the markers is left
+    alone. Opt-in per KB: ``ingest: {year_summaries: true}`` in kb.yaml.
+    """
+    index = ensure_year_index(docs_root, year)
+    text = index.read_text(encoding="utf-8")
+    if _SUMMARY_BEGIN not in text:
+        text = text.rstrip() + f"\n\n{_SUMMARY_BEGIN}\n{_SUMMARY_END}\n"
+    head, rest = text.split(_SUMMARY_BEGIN, 1)
+    block, tail = rest.split(_SUMMARY_END, 1)
+    entries = {m["file"]: (m["title"], m["summary"].strip())
+               for m in _SUMMARY_ENTRY.finditer(block.strip() + "\n")}
+    rel = os.path.relpath(page, index.parent).replace("\\", "/")
+    entries[rel] = (" ".join(str(title).split()).replace("]", ")"),
+                    " ".join(str(summary or "").split()) or "_No summary yet._")
+    body = "\n\n".join(f"### [{t}]({f})\n\n{s}"
+                       for f, (t, s) in sorted(entries.items(), key=lambda kv: kv[1][0].lower()))
+    index.write_text(f"{head}{_SUMMARY_BEGIN}\n\n{body}\n\n{_SUMMARY_END}{tail}", encoding="utf-8")
     return index
 
 
@@ -806,6 +861,26 @@ def _figures_section(src_path: Path, out_path: Path, paths: dict, fig_cfg: dict,
     return figures.render_section(figs, out_path, slug, heading)
 
 
+def _inline_images(src_path: Path, article_md: str, out_path: Path, paths: dict,
+                   fig_cfg: dict, slug: str, ingest_log: Path) -> str:
+    """Verbatim sources: images back in place (figures.inline_images). Never
+    fails the ingest: on any problem the placeholders are dropped."""
+    if src_path.suffix.lower() == ".docx" and not (shutil.which("soffice")
+                                                  or shutil.which("libreoffice")):
+        log(ingest_log, "WARN", f"IMAGES_PARTIAL {src_path.name}: LibreOffice not found; "
+            "embedded pictures are kept, but Word charts/SmartArt may be missing")
+    try:
+        doc = (figures.convert_docx(str(src_path)) if src_path.suffix.lower() == ".docx"
+               else figures.convert_for_kb(src_path, fig_cfg))
+        out_dir = paths["docs"] / "assets" / "figures" / slug
+        md = figures.inline_images(article_md, doc, out_dir, out_path, fig_cfg)
+        log(ingest_log, "INFO", f"IMAGES inlined for {src_path.name}")
+        return md
+    except Exception as e:
+        log(ingest_log, "WARN", f"IMAGES_SKIP {src_path.name}: {e}")
+        return article_md.replace(figures.IMAGE_PLACEHOLDER, "")
+
+
 # ── Main ingest ────────────────────────────────────────────────────────────────
 
 def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: dict):
@@ -852,10 +927,11 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
             log(enrich_log, "WARN", f"MALFORMED_FM {src_path.name}: leading block ignored, treated as raw")
         if existing_fm and not body:
             log(enrich_log, "WARN", f"EMPTY_BODY {src_path.name}: authored frontmatter with no body")
+        verbatim = is_verbatim_source(src_path, kb_config)
         article_md, frontmatter = build_article(existing_fm, body, raw_content, framework_path, source_meta, enrich_cfg,
-                                             kb_config)
+                                             kb_config, verbatim)
         log(enrich_log, "INFO",
-            f"{'PRESERVED' if existing_fm else 'STYLE_APPLIED'} {src_path.name}")
+            f"{'PRESERVED' if existing_fm or verbatim else 'STYLE_APPLIED'} {src_path.name}")
 
         frontmatter.setdefault("date_added", datetime.date.today().isoformat())
         frontmatter["date_updated"] = datetime.date.today().isoformat()
@@ -865,6 +941,11 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
         # 4. Determine target and assemble content (Layer 1: domain merge)
         domain_map = {k.upper(): v for k, v in (kb_config.get("domains") or {}).items()}
         frontmatter["domain"] = normalize_domains(frontmatter.get("domain"), domain_map)
+        if verbatim and frontmatter.get("content_type") != "report":
+            # A verbatim copy is always its own report page, never merged.
+            if frontmatter.get("content_type"):
+                frontmatter["source_type"] = frontmatter["content_type"]
+            frontmatter["content_type"] = "report"
         decide_placement(frontmatter, article_md, kb_config, enrich_log, src_path.name)
         target_index = domain_index_path(paths["docs"], frontmatter, domain_map)
         if target_index is not None and target_index.exists():
@@ -889,8 +970,14 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
             # New domain page, or a standalone type (report/term) → write fresh.
             out_path      = target_index if target_index is not None \
                 else determine_output_path(paths["docs"], frontmatter, source_name)
-            new_section   = _figures_section(src_path, out_path, paths, fig_cfg, fig_slug,
-                                             "Figures", ingest_log)
+            if verbatim and src_path.suffix.lower() in (".pdf", ".docx"):
+                # 1:1 copy: pictures go back in place instead of a Figures section.
+                article_md  = _inline_images(src_path, article_md, out_path, paths, fig_cfg,
+                                             fig_slug, ingest_log)
+                new_section = ""
+            else:
+                new_section = _figures_section(src_path, out_path, paths, fig_cfg, fig_slug,
+                                               "Figures", ingest_log)
             fm_block      = "---\n" + yaml.dump(frontmatter, allow_unicode=True, sort_keys=False) + "---\n\n"
             final_content = fm_block + figures.upsert_section(article_md, fig_slug, new_section)
 
@@ -928,6 +1015,11 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
             title=page_title,
             frontmatter=frontmatter,
         )
+        if (((kb_config.get("ingest") or {}).get("year_summaries"))
+                and frontmatter.get("content_type", "report") == "report"):
+            year = str(frontmatter.get("source_year", datetime.date.today().year))
+            upsert_year_summary(paths["docs"], year, out_path, page_title,
+                                frontmatter.get("summary", ""))
 
         return out_path
 

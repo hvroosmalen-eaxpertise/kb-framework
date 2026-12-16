@@ -128,6 +128,14 @@ def convert_pdf(pdf_path: str, scale: float = 2.0, describe: tuple | None = None
     return doc
 
 
+@lru_cache(maxsize=2)
+def convert_docx(docx_path: str):
+    """Convert a Word document once with docling (its images come along);
+    cached so text and images of one source come from a single run."""
+    from docling.document_converter import DocumentConverter
+    return DocumentConverter().convert(docx_path).document
+
+
 def convert_for_kb(pdf_path: Path, fig_cfg: dict):
     return convert_pdf(str(pdf_path), float(fig_cfg.get("scale", 2.0)),
                        _describe_key(fig_cfg.get("describe")))
@@ -292,3 +300,51 @@ def join_sections(body: str, sections: dict[str, str]) -> str:
     for text in sections.values():
         out += "\n" + text.rstrip("\n") + "\n"
     return out
+
+
+# ── Inline images (verbatim sources) ─────────────────────────────────────────
+
+IMAGE_PLACEHOLDER = "<!-- image -->"
+
+
+def inline_images(markdown: str, doc, out_dir: Path, page_path: Path,
+                  fig_cfg: dict) -> str:
+    """Put a verbatim source's pictures back where they stood.
+
+    docling's Markdown export marks every picture with ``<!-- image -->`` in
+    reading order. Each picture with an image is saved as
+    ``out_dir/fig-NN.png`` and its placeholder becomes an image link (relative
+    to ``page_path``) with the caption in italics below it. Only tiny pictures
+    (``min_px``, icons) are dropped; the document is otherwise copied 1:1.
+    Placeholders without a usable picture are removed.
+    """
+    min_px = int(fig_cfg.get("min_px", 120))
+    scale = float(fig_cfg.get("scale", 2.0)) or 1.0
+    if out_dir.exists():
+        for old in out_dir.glob("fig-*.png"):
+            old.unlink()
+
+    blocks = []
+    n = 0
+    for pic in getattr(doc, "pictures", []) or []:
+        img = pic.get_image(doc)
+        # PDF images are rendered at `scale`; Word images come at their own size.
+        factor = scale if getattr(doc, "pages", None) else 1.0
+        if img is None or img.width < min_px * factor or img.height < min_px * factor:
+            blocks.append("")
+            continue
+        n += 1
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / f"fig-{n:02d}.png"
+        img.save(path, format="PNG")
+        rel = os.path.relpath(path, page_path.parent).replace("\\", "/")
+        caption = " ".join((pic.caption_text(doc) or "").split())
+        block = f"![{_alt(caption) or f'Figure {n}'}]({rel})"
+        blocks.append(block + (f"\n\n*{caption}*" if caption else ""))
+
+    parts = markdown.split(IMAGE_PLACEHOLDER)
+    out = [parts[0]]
+    for i, rest in enumerate(parts[1:]):
+        out.append(blocks[i] if i < len(blocks) else "")
+        out.append(rest)
+    return re.sub(r"\n{3,}", "\n\n", "".join(out))
