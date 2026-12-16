@@ -389,6 +389,15 @@ _TAG_KEYS = ("title", "nav_title", "summary", "content_type", "domain", "sdg", "
              "status", "source_year", "language", "report_type")
 
 
+def _valid_year(value) -> bool:
+    """A plausible publication year (the tagger template's 0 is not one)."""
+    try:
+        year = int(value)
+    except (TypeError, ValueError):
+        return False
+    return 1900 <= year <= datetime.date.today().year + 1
+
+
 def parse_tagger_yaml(text: str) -> dict:
     """Parse the tagger's YAML, salvaging the known keys when a local model
     adds junk (e.g. echoes the whole article as an unquoted ``source_body:``
@@ -399,8 +408,11 @@ def parse_tagger_yaml(text: str) -> dict:
         if isinstance(data, dict):
             # source_* fields are set by code, except the publication year,
             # which only the tagger can read from the document.
-            return {k: v for k, v in data.items()
-                    if not str(k).startswith("source_") or k == "source_year"}
+            out = {k: v for k, v in data.items()
+                   if not str(k).startswith("source_") or k == "source_year"}
+            if not _valid_year(out.get("source_year")):
+                out.pop("source_year", None)    # the template's 0, or junk
+            return out
     except yaml.YAMLError:
         pass
     kept, keep = [], False

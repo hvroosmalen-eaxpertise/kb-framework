@@ -226,3 +226,8 @@ def test_parse_tagger_yaml_keeps_source_year_only():
     fm = ingest.parse_tagger_yaml("title: T\nsource_year: 2025\nsource_body: X\nsource_file: f.pdf\n")
     assert fm["source_year"] == 2025
     assert "source_body" not in fm and "source_file" not in fm
+
+
+@pytest.mark.parametrize("value", ["0", "''", "unknown", "3025"])
+def test_parse_tagger_yaml_drops_implausible_source_year(value):
+    assert "source_year" not in ingest.parse_tagger_yaml(f"title: T\nsource_year: {value}\n")
