@@ -220,3 +220,9 @@ def test_glossary_written_without_trailing_whitespace(tmp_path: Path, monkeypatc
     monkeypatch.setattr(ingest, "load_agent_prompt", lambda fw, n: n)
     ingest.enrich_glossary(paths, FW, "body", "meta", tmp_path / "log", {})
     assert not any(l != l.rstrip() for l in (tmp_path / "glossary.md").read_text(encoding="utf-8").split("\n"))
+
+
+def test_parse_tagger_yaml_keeps_source_year_only():
+    fm = ingest.parse_tagger_yaml("title: T\nsource_year: 2025\nsource_body: X\nsource_file: f.pdf\n")
+    assert fm["source_year"] == 2025
+    assert "source_body" not in fm and "source_file" not in fm

@@ -397,7 +397,10 @@ def parse_tagger_yaml(text: str) -> dict:
     try:
         data = yaml.safe_load(text)
         if isinstance(data, dict):
-            return {k: v for k, v in data.items() if not k.startswith("source_")}
+            # source_* fields are set by code, except the publication year,
+            # which only the tagger can read from the document.
+            return {k: v for k, v in data.items()
+                    if not str(k).startswith("source_") or k == "source_year"}
     except yaml.YAMLError:
         pass
     kept, keep = [], False
@@ -862,6 +865,10 @@ def _inline_images(src_path: Path, article_md: str, out_path: Path, paths: dict,
                    fig_cfg: dict, slug: str, ingest_log: Path) -> str:
     """Verbatim sources: images back in place (figures.inline_images). Never
     fails the ingest: on any problem the placeholders are dropped."""
+    if src_path.suffix.lower() == ".docx" and not (shutil.which("soffice")
+                                                  or shutil.which("libreoffice")):
+        log(ingest_log, "WARN", f"IMAGES_PARTIAL {src_path.name}: LibreOffice not found; "
+            "embedded pictures are kept, but Word charts/SmartArt may be missing")
     try:
         doc = (figures.convert_docx(str(src_path)) if src_path.suffix.lower() == ".docx"
                else figures.convert_for_kb(src_path, fig_cfg))
