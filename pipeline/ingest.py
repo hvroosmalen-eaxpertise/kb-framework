@@ -6,8 +6,8 @@ tagged. Authored MD (carrying its own leading frontmatter) is preserved verbatim
 with the tagger only filling missing required fields.
 
 Usage:
-    python ingest.py --kb <path-to-kb>            # process all .pdf/.md in inbox/
-    python ingest.py --kb <path> --file <source>  # process one .pdf or .md
+    python ingest.py --kb <path-to-kb>            # process all .pdf/.docx/.md in inbox/
+    python ingest.py --kb <path> --file <source>  # process one .pdf, .docx or .md
 """
 
 import os
@@ -86,22 +86,41 @@ def extract_markdown(pdf_path: Path, fig_cfg: dict | None = None) -> str:
 def extract_content(src_path: Path, fig_cfg: dict | None = None) -> str:
     """Raw Markdown for a source, dispatched by extension.
 
-    `.pdf` → docling/pypdf extraction; `.md` → the file *is* the content;
-    anything else is unsupported and routed to failed/ by the caller.
+    `.pdf` → docling/pypdf extraction; `.docx` → docling; `.md` → the file
+    *is* the content; anything else is unsupported and routed to failed/ by
+    the caller.
     """
     suffix = src_path.suffix.lower()
     if suffix == ".pdf":
         return extract_markdown(src_path, fig_cfg)
+    if suffix == ".docx":
+        return extract_docx(src_path)
     if suffix == ".md":
         return src_path.read_text(encoding="utf-8")
     raise RuntimeError(f"Unsupported source type: {src_path.suffix} ({src_path.name})")
 
 
+SOURCE_SUFFIXES = (".pdf", ".docx", ".md")
+
+
+def extract_docx(docx_path: Path) -> str:
+    """Convert a Word (.docx) document to Markdown with docling, which keeps
+    headings and tables. There is no fallback: without docling the source
+    fails loud to pipeline/failed/."""
+    try:
+        from docling.document_converter import DocumentConverter
+    except ImportError as e:
+        raise RuntimeError("Word (.docx) sources need docling: pip install docling") from e
+    return DocumentConverter().convert(str(docx_path)).document.export_to_markdown()
+
+
 def discover_sources(inbox: Path, file_arg: str | None):
-    """Sources to ingest: a single --file, else every .pdf and .md in the inbox."""
+    """Sources to ingest: a single --file, else every .pdf, .docx and .md in the inbox.
+    Word lock files (``~$name.docx``) are skipped."""
     if file_arg:
         return [Path(file_arg)]
-    return sorted([*inbox.glob("*.pdf"), *inbox.glob("*.md")])
+    return sorted(p for suffix in SOURCE_SUFFIXES for p in inbox.glob(f"*{suffix}")
+                  if not p.name.startswith("~$"))
 
 
 # English function words that are near-ubiquitous in real prose but essentially
@@ -328,9 +347,36 @@ def parse_source_frontmatter(raw_content: str):
         return {}, raw_content.strip(), True
 
 
-def _tag(framework_path: Path, source_meta: str, text: str, enrich_cfg: dict) -> dict:
+_TAGGER_DOMAIN_LINE = re.compile(r"^- domain: .*$", re.M)
+_TAGGER_AUDIENCE = "for a sustainability knowledge base"
+
+
+def tagger_prompt(framework_path: Path, kb_config: dict | None = None) -> str:
+    """The tagger system prompt, tailored to the KB being ingested.
+
+    The allowed ``domain`` tags come from the KB's own ``config/kb.yaml``
+    ``domains:`` map, so each KB gets its own tags. A KB with ``domains: {}``
+    gets ``domain: []`` (everything becomes a report). A KB without a
+    ``domains`` key keeps the prompt exactly as written in agents/tagger.md.
+    The KB's ``description`` replaces the generic "sustainability" audience.
+    """
+    prompt = load_agent_prompt(framework_path, "tagger")
+    kb_config = kb_config or {}
+    if "domains" in kb_config:
+        tags = list(kb_config.get("domains") or {})
+        line = ("- domain: one or more of " + " | ".join(tags) if tags else
+                "- domain: always [] (this knowledge base has no domains yet)")
+        prompt = _TAGGER_DOMAIN_LINE.sub(lambda m: line, prompt, count=1)
+    if kb_config.get("description"):
+        prompt = prompt.replace(_TAGGER_AUDIENCE,
+                                f"for a knowledge base on: {kb_config['description']}")
+    return prompt
+
+
+def _tag(framework_path: Path, source_meta: str, text: str, enrich_cfg: dict,
+         kb_config: dict | None = None) -> dict:
     """Run the tagger agent and parse its YAML, mirroring the legacy fallback."""
-    tag_prompt = load_agent_prompt(framework_path, "tagger")
+    tag_prompt = tagger_prompt(framework_path, kb_config)
     fm_yaml = enrich_call("tagger", tag_prompt, f"{source_meta}\n\n---\n\n{text[:6000]}",
                           enrich_cfg, label="tagger")
     fm_yaml = fm_yaml.strip().lstrip("---").strip()
@@ -373,7 +419,8 @@ def parse_tagger_yaml(text: str) -> dict:
 
 
 def build_article(existing_fm: dict, body: str, raw_content: str,
-                  framework_path: Path, source_meta: str, enrich_cfg: dict):
+                  framework_path: Path, source_meta: str, enrich_cfg: dict,
+                  kb_config: dict | None = None):
     """Produce ``(article_md, frontmatter)`` for a source.
 
     Authored MD (leading frontmatter present) is preserved verbatim and the
@@ -384,11 +431,11 @@ def build_article(existing_fm: dict, body: str, raw_content: str,
     if existing_fm:
         if has_required_fm(existing_fm):
             return body, dict(existing_fm)
-        tagger_fm = _tag(framework_path, source_meta, body, enrich_cfg)
+        tagger_fm = _tag(framework_path, source_meta, body, enrich_cfg, kb_config)
         return body, {**tagger_fm, **existing_fm}
 
     article_md = rewrite_full(raw_content, framework_path, source_meta, enrich_cfg)
-    return article_md, _tag(framework_path, source_meta, article_md, enrich_cfg)
+    return article_md, _tag(framework_path, source_meta, article_md, enrich_cfg, kb_config)
 
 
 # ── Chunked rewrite (whole source, not only its first 12K characters) ────────
@@ -637,6 +684,23 @@ def enrich_glossary(paths: dict, framework_path: Path, article_md: str, source_m
 
 # ── Nav update ────────────────────────────────────────────────────────────────
 
+def ensure_year_index(docs_root: Path, year: str) -> Path:
+    """Create ``reports/<year>/index.md`` when it is missing, so the nav's
+    "Overview" entry for that year resolves and a --strict build passes.
+    An existing page (often hand-written) is never touched."""
+    index = docs_root / "reports" / year / "index.md"
+    if not index.exists():
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.write_text(
+            f"---\ntitle: Reports — {year}\n"
+            f"summary: Source documents from {year} in this knowledge base.\n"
+            f"status: draft\n---\n\n"
+            f"# Reports — {year}\n\n"
+            f"Source documents from {year}, each summarised into its own report page.\n",
+            encoding="utf-8")
+    return index
+
+
 def _update_nav(mkdocs_yml: Path, out_path: Path, docs_root: Path, title: str, frontmatter: dict):
     """Insert a newly ingested page into the mkdocs.yml nav under the correct section."""
     config = mkdocs_yaml.load(mkdocs_yml)
@@ -666,6 +730,7 @@ def _update_nav(mkdocs_yml: Path, out_path: Path, docs_root: Path, title: str, f
         reports_list.append({year: [{"Overview": f"reports/{year}/index.md"}]})
         year_entry = reports_list[-1]
 
+    ensure_year_index(docs_root, year)
     year_list = year_entry[year]
     if not isinstance(year_list, list):
         year_list = []
@@ -787,7 +852,8 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
             log(enrich_log, "WARN", f"MALFORMED_FM {src_path.name}: leading block ignored, treated as raw")
         if existing_fm and not body:
             log(enrich_log, "WARN", f"EMPTY_BODY {src_path.name}: authored frontmatter with no body")
-        article_md, frontmatter = build_article(existing_fm, body, raw_content, framework_path, source_meta, enrich_cfg)
+        article_md, frontmatter = build_article(existing_fm, body, raw_content, framework_path, source_meta, enrich_cfg,
+                                             kb_config)
         log(enrich_log, "INFO",
             f"{'PRESERVED' if existing_fm else 'STYLE_APPLIED'} {src_path.name}")
 
@@ -880,7 +946,7 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--kb", required=True, help="Path to KB root folder")
-    parser.add_argument("--file", help="Process a single source file (.pdf or .md)")
+    parser.add_argument("--file", help="Process a single source file (.pdf, .docx or .md)")
     args = parser.parse_args()
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -897,7 +963,7 @@ def main():
 
     sources = discover_sources(paths["inbox"], args.file)
     if not sources:
-        print("No .pdf or .md sources found in inbox.")
+        print("No .pdf, .docx or .md sources found in inbox.")
         return
 
     ingested = []
