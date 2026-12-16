@@ -347,6 +347,21 @@ def parse_source_frontmatter(raw_content: str):
         return {}, raw_content.strip(), True
 
 
+def uses_sdg(kb_config: dict | None) -> bool:
+    """Whether a KB tracks UN SDGs (the sdg field, SDG column, sdg-summary page).
+
+    True when ``sdg: true`` is set, or when the KB's ``domains`` include SDG.
+    A KB without a ``domains`` key keeps the legacy behaviour (True); one that
+    lists domains without SDG (e.g. AI-kb) does not use SDGs.
+    """
+    cfg = kb_config or {}
+    if "sdg" in cfg:
+        return bool(cfg["sdg"])
+    if "domains" not in cfg:
+        return True
+    return any(str(k).upper() == "SDG" for k in (cfg.get("domains") or {}))
+
+
 _TAGGER_DOMAIN_LINE = re.compile(r"^- domain: .*$", re.M)
 _TAGGER_AUDIENCE = "for a sustainability knowledge base"
 
@@ -367,6 +382,8 @@ def tagger_prompt(framework_path: Path, kb_config: dict | None = None) -> str:
         line = ("- domain: one or more of " + " | ".join(tags) if tags else
                 "- domain: always [] (this knowledge base has no domains yet)")
         prompt = _TAGGER_DOMAIN_LINE.sub(lambda m: line, prompt, count=1)
+    if not uses_sdg(kb_config):
+        prompt = re.sub(r"(?m)^(sdg: \[\]|- sdg: .*)\n", "", prompt)
     if kb_config.get("description"):
         prompt = prompt.replace(_TAGGER_AUDIENCE,
                                 f"for a knowledge base on: {kb_config['description']}")

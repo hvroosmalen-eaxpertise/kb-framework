@@ -243,3 +243,32 @@ def test_year_pages_are_linked_from_reports_index(tmp_path: Path):
     assert "Intro." in text
     assert text.count("[2026](2026/index.md)") == 1
     assert text.index("[2026]") < text.index("[2025]")
+
+
+# ── SDGs only where a KB uses them ───────────────────────────────────────────
+
+import query
+
+
+def test_uses_sdg():
+    assert ingest.uses_sdg({})                                   # legacy KB
+    assert ingest.uses_sdg({"domains": {"ESRS": "x", "SDG": "y"}})  # EurSuRA
+    assert not ingest.uses_sdg({"domains": {}})                  # AI-kb
+    assert not ingest.uses_sdg({"domains": {"GREEN-SOFTWARE": "x"}})
+    assert ingest.uses_sdg({"domains": {}, "sdg": True})
+    assert query.uses_sdg({"domains": {}}) is False
+
+
+def test_tagger_prompt_drops_sdg_for_kbs_without_sdgs():
+    assert "sdg" not in ingest.tagger_prompt(FW, {"domains": {}}).lower()
+    assert "sdg: []" in ingest.tagger_prompt(FW, {"domains": {"SDG": "x"}})
+
+
+def test_cross_ref_without_sdg_column(tmp_path: Path):
+    page = tmp_path / "docs" / "reports" / "a.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntitle: A\ndomain: []\ntopics: [agents]\n---\n\nBody.\n", encoding="utf-8")
+    query.build_cross_ref(tmp_path, sdg=False)
+    text = (tmp_path / "docs" / "cross-reference-matrix.md").read_text(encoding="utf-8")
+    assert "| Article | Domain | Topics |" in text and "SDG" not in text
+    assert "| [A](reports/a.md) |  | agents |" in text
