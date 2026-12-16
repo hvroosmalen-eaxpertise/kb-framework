@@ -347,6 +347,21 @@ def parse_source_frontmatter(raw_content: str):
         return {}, raw_content.strip(), True
 
 
+def uses_sdg(kb_config: dict | None) -> bool:
+    """Whether a KB tracks UN SDGs (the sdg field, SDG column, sdg-summary page).
+
+    True when ``sdg: true`` is set, or when the KB's ``domains`` include SDG.
+    A KB without a ``domains`` key keeps the legacy behaviour (True); one that
+    lists domains without SDG (e.g. AI-kb) does not use SDGs.
+    """
+    cfg = kb_config or {}
+    if "sdg" in cfg:
+        return bool(cfg["sdg"])
+    if "domains" not in cfg:
+        return True
+    return any(str(k).upper() == "SDG" for k in (cfg.get("domains") or {}))
+
+
 _TAGGER_DOMAIN_LINE = re.compile(r"^- domain: .*$", re.M)
 _TAGGER_AUDIENCE = "for a sustainability knowledge base"
 
@@ -367,6 +382,8 @@ def tagger_prompt(framework_path: Path, kb_config: dict | None = None) -> str:
         line = ("- domain: one or more of " + " | ".join(tags) if tags else
                 "- domain: always [] (this knowledge base has no domains yet)")
         prompt = _TAGGER_DOMAIN_LINE.sub(lambda m: line, prompt, count=1)
+    if not uses_sdg(kb_config):
+        prompt = re.sub(r"(?m)^(sdg: \[\]|- sdg: .*)\n", "", prompt)
     if kb_config.get("description"):
         prompt = prompt.replace(_TAGGER_AUDIENCE,
                                 f"for a knowledge base on: {kb_config['description']}")
@@ -720,11 +737,35 @@ def enrich_glossary(paths: dict, framework_path: Path, article_md: str, source_m
 
 # ── Nav update ────────────────────────────────────────────────────────────────
 
+_YEARS_BEGIN = "<!-- years:begin -->"
+_YEARS_END = "<!-- years:end -->"
+
+
+def _link_year_from_reports_index(docs_root: Path, year: str) -> None:
+    """Keep a code-owned list of year overview links (newest first) on
+    ``reports/index.md``, when that page exists. Text outside the markers is
+    left alone."""
+    index = docs_root / "reports" / "index.md"
+    if not index.exists():
+        return
+    text = index.read_text(encoding="utf-8")
+    if _YEARS_BEGIN not in text:
+        text = text.rstrip() + f"\n\n{_YEARS_BEGIN}\n{_YEARS_END}\n"
+    head, rest = text.split(_YEARS_BEGIN, 1)
+    block, tail = rest.split(_YEARS_END, 1)
+    years = set(re.findall(r"\[(\d{4})\]\(\1/index\.md\)", block)) | {year}
+    links = "\n".join(f"- [{y}]({y}/index.md)" for y in sorted(years, reverse=True))
+    new = f"{head}{_YEARS_BEGIN}\n\n{links}\n\n{_YEARS_END}{tail}"
+    if new != text:
+        index.write_text(new, encoding="utf-8")
+
+
 def ensure_year_index(docs_root: Path, year: str) -> Path:
     """Create ``reports/<year>/index.md`` when it is missing, so the nav's
     "Overview" entry for that year resolves and a --strict build passes.
     An existing page (often hand-written) is never touched."""
     index = docs_root / "reports" / year / "index.md"
+    _link_year_from_reports_index(docs_root, year)
     if not index.exists():
         index.parent.mkdir(parents=True, exist_ok=True)
         index.write_text(

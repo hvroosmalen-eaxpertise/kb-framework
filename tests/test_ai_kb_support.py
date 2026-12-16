@@ -231,3 +231,44 @@ def test_parse_tagger_yaml_keeps_source_year_only():
 @pytest.mark.parametrize("value", ["0", "''", "unknown", "3025"])
 def test_parse_tagger_yaml_drops_implausible_source_year(value):
     assert "source_year" not in ingest.parse_tagger_yaml(f"title: T\nsource_year: {value}\n")
+
+
+def test_year_pages_are_linked_from_reports_index(tmp_path: Path):
+    reports = tmp_path / "reports"; reports.mkdir()
+    (reports / "index.md").write_text("---\ntitle: Reports\n---\n\n# Reports\n\nIntro.\n", encoding="utf-8")
+    ingest.ensure_year_index(tmp_path, "2025")
+    ingest.ensure_year_index(tmp_path, "2026")
+    ingest.ensure_year_index(tmp_path, "2026")
+    text = (reports / "index.md").read_text(encoding="utf-8")
+    assert "Intro." in text
+    assert text.count("[2026](2026/index.md)") == 1
+    assert text.index("[2026]") < text.index("[2025]")
+
+
+# ── SDGs only where a KB uses them ───────────────────────────────────────────
+
+import query
+
+
+def test_uses_sdg():
+    assert ingest.uses_sdg({})                                   # legacy KB
+    assert ingest.uses_sdg({"domains": {"ESRS": "x", "SDG": "y"}})  # EurSuRA
+    assert not ingest.uses_sdg({"domains": {}})                  # AI-kb
+    assert not ingest.uses_sdg({"domains": {"GREEN-SOFTWARE": "x"}})
+    assert ingest.uses_sdg({"domains": {}, "sdg": True})
+    assert query.uses_sdg({"domains": {}}) is False
+
+
+def test_tagger_prompt_drops_sdg_for_kbs_without_sdgs():
+    assert "sdg" not in ingest.tagger_prompt(FW, {"domains": {}}).lower()
+    assert "sdg: []" in ingest.tagger_prompt(FW, {"domains": {"SDG": "x"}})
+
+
+def test_cross_ref_without_sdg_column(tmp_path: Path):
+    page = tmp_path / "docs" / "reports" / "a.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntitle: A\ndomain: []\ntopics: [agents]\n---\n\nBody.\n", encoding="utf-8")
+    query.build_cross_ref(tmp_path, sdg=False)
+    text = (tmp_path / "docs" / "cross-reference-matrix.md").read_text(encoding="utf-8")
+    assert "| Article | Domain | Topics |" in text and "SDG" not in text
+    assert "| [A](reports/a.md) |  | agents |" in text

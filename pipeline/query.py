@@ -165,7 +165,22 @@ def build_model(kb_root: Path, framework_path: Path, model_type: str):
     print(f"Model written to {out_path}")
 
 
-def build_cross_ref(kb_root: Path):
+def uses_sdg(kb_config: dict | None) -> bool:
+    """Whether a KB tracks UN SDGs (the sdg field, SDG column, sdg-summary page).
+
+    True when ``sdg: true`` is set, or when the KB's ``domains`` include SDG.
+    A KB without a ``domains`` key keeps the legacy behaviour (True); one that
+    lists domains without SDG (e.g. AI-kb) does not use SDGs.
+    """
+    cfg = kb_config or {}
+    if "sdg" in cfg:
+        return bool(cfg["sdg"])
+    if "domains" not in cfg:
+        return True
+    return any(str(k).upper() == "SDG" for k in (cfg.get("domains") or {}))
+
+
+def build_cross_ref(kb_root: Path, sdg: bool = True):
     docs_path = kb_root / "docs"
     articles  = load_articles(docs_path)
 
@@ -178,14 +193,15 @@ def build_cross_ref(kb_root: Path):
         domains = ", ".join(fm.get("domain", []))
         sdgs    = ", ".join(fm.get("sdg", []))
         topics  = ", ".join(fm.get("topics", [])[:4])
-        rows.append(f"| [{title}]({a['rel_path'].as_posix()}) | {domains} | {sdgs} | {topics} |")
+        cells = [f"[{title}]({a['rel_path'].as_posix()})", domains] + ([sdgs] if sdg else []) + [topics]
+        rows.append("| " + " | ".join(cells) + " |")
 
     header = (
         "---\ntitle: Cross-Reference Matrix\ncontent_type: model\ngenerated: true\n"
         f"date_updated: {datetime.date.today().isoformat()}\n---\n\n"
         "# Cross-Reference Matrix\n\n"
-        "| Article | Domain | SDG | Topics |\n"
-        "|---|---|---|---|\n"
+        + ("| Article | Domain | SDG | Topics |\n|---|---|---|---|\n" if sdg
+           else "| Article | Domain | Topics |\n|---|---|---|\n")
     )
     out_path = kb_root / "docs" / "cross-reference-matrix.md"
     out_path.write_text(header + "\n".join(rows), encoding="utf-8")
@@ -394,14 +410,17 @@ def main():
     if args.model:
         build_model(kb_root, fw_path, args.model)
     if args.cross_ref:
-        build_cross_ref(kb_root)
+        build_cross_ref(kb_root, uses_sdg(kb_cfg))
     if args.synthesis:
         build_synthesis(kb_root, fw_path)
     if args.catalog:
         from catalog import build_catalog
         build_catalog(kb_root)
     if args.sdg_summary:
-        build_sdg_summary(kb_root)
+        if uses_sdg(kb_cfg):
+            build_sdg_summary(kb_root)
+        else:
+            print("SDG summary skipped: this KB does not use SDGs (config/kb.yaml)")
 
 
 if __name__ == "__main__":
