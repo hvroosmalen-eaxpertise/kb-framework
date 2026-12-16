@@ -66,7 +66,7 @@ content.
 
 | Script | Usage |
 |---|---|
-| [`ingest.py`](pipeline/ingest.py) | Process sources (`.pdf` or `.md`) from `pipeline/inbox/` → enriched Markdown in `docs/` |
+| [`ingest.py`](pipeline/ingest.py) | Process sources (`.pdf`, `.docx` or `.md`) from `pipeline/inbox/` → enriched Markdown in `docs/` |
 | [`orchestrate.py`](pipeline/orchestrate.py) | Everyday loop: ingest the inbox, then finalise (regenerate → scaffold → reconcile links → lint → strict build → commit → push) |
 | [`finalize.py`](pipeline/finalize.py) | The finalise sequence on its own (no ingest); shared by `orchestrate.py` and `bootstrap.py`. Use `--no-push` to commit for review. Note: regenerate still makes paid Claude calls (`--model`/`--synthesis`), so this is *not* free even without ingest |
 | [`rebuild.py`](pipeline/rebuild.py) | Run `mkdocs build` and optionally commit + push the result |
@@ -79,17 +79,18 @@ content.
 ### Ingesting a document
 
 ```bash
-python pipeline/ingest.py --kb <path-to-kb>             # all .pdf/.md in inbox/
-python pipeline/ingest.py --kb <path-to-kb> --file <source>  # one .pdf or .md
+python pipeline/ingest.py --kb <path-to-kb>             # all .pdf/.docx/.md in inbox/
+python pipeline/ingest.py --kb <path-to-kb> --file <source>  # one .pdf, .docx or .md
 ```
 
 Requires `ANTHROPIC_API_KEY` in the KB root `.env` file **only if** any `enrich:`
 task is routed to the `claude` backend — an all-Ollama KB needs no key.
 
-Sources can be PDFs or Markdown. **Markdown with its own leading frontmatter is
+Sources can be PDFs, Word documents (`.docx`, converted with docling; Word lock
+files `~$*.docx` are skipped) or Markdown. **Markdown with its own leading frontmatter is
 treated as authored content**: the body is preserved verbatim (no Wikipedia-style
 rewrite) and the tagger only fills missing required fields (`content_type`,
-`domain`, `status`) — the author wins on every conflict. PDFs, and Markdown
+`domain`, `status`) — the author wins on every conflict. PDFs, Word documents, and Markdown
 *without* frontmatter, are treated as raw and go through the full rewrite + tag path.
 
 On success the pipeline:
@@ -97,7 +98,11 @@ On success the pipeline:
    readability — a PDF that extracts to near-empty text or high-volume mojibake
    (broken font map) fails loud to `pipeline/failed/` rather than being hallucinated over
 2. For raw sources, rewrites the content in Wikipedia style
-3. Generates YAML frontmatter (raw), or fills gaps in authored frontmatter
+3. Generates YAML frontmatter (raw), or fills gaps in authored frontmatter. The
+   tagger only offers the `domain` tags of the KB being ingested (its
+   `config/kb.yaml` `domains:` keys); with `domains: {}` it leaves `domain: []`,
+   so every source becomes a report. A KB without a `domains` key gets the
+   legacy prompt from `agents/tagger.md` unchanged
 4. Writes the enriched Markdown to `docs/` in the knowledge base. For PDFs, every
    meaningful picture/diagram is saved to `docs/assets/figures/<source>/fig-NN.png`
    and listed, with caption and page number, in a code-owned **Figures** section at
@@ -116,6 +121,10 @@ On success the pipeline:
 7. Regenerates synthesis pages, the cross-reference matrix, and the catalog
 8. Runs a warn-only deterministic lint, then commits locally (no push)
 9. Moves the source to `pipeline/processed/`
+
+A new report is added to the `Reports` nav under its year; when that year's
+`reports/<year>/index.md` overview page is missing, ingest creates a short
+draft one (an existing page is never touched).
 
 Failed sources move to `pipeline/failed/` with a log entry in `logs/ingestion.log`.
 

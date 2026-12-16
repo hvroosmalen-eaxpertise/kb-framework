@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 
 import usage
 from ingest import (
-    resolve_paths, log, extract_markdown, load_agent_prompt, call_claude,
+    resolve_paths, log, extract_markdown, load_agent_prompt, tagger_prompt, call_claude,
     split_frontmatter, merge_into_domain, merge_frontmatter, determine_output_path,
     enrich_glossary, resolve_enrich, _update_nav, _append_changelog,
 )
@@ -111,7 +111,7 @@ def _bootstrap_one(pdf, paths, framework_path, kb_config,
 
     if not merged_any:
         # Standalone report: tag, then write to determine_output_path.
-        tag_yaml = call_claude(load_agent_prompt(framework_path, "tagger"),
+        tag_yaml = call_claude(tagger_prompt(framework_path, kb_config),
                                f"{source_meta}\n\n---\n\n{article[:6000]}",
                                label="tagger").strip().lstrip("-").strip()
         try:
