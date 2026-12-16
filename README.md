@@ -128,6 +128,26 @@ draft one (an existing page is never touched).
 
 Failed sources move to `pipeline/failed/` with a log entry in `logs/ingestion.log`.
 
+#### Verbatim report pages (opt-in per KB)
+
+A KB can keep its sources as they are instead of having them rewritten:
+
+```yaml
+ingest:
+  verbatim: [docx, pdf]   # these source types are copied 1:1, only tagged
+  year_summaries: true    # reports/<year>/index.md lists each report with its summary
+```
+
+A verbatim source always becomes its own report page. Its text is the docling
+extraction, unchanged; pictures and diagrams are saved under
+`docs/assets/figures/<source>/` and put back where they stood in the document
+(only icon-sized pictures below `figures.min_px` are dropped), instead of a
+separate Figures section. The tagger still writes the frontmatter (title,
+summary, topics) and the glossary is still updated. With `year_summaries`, the
+year's overview page gets a code-owned list (between `<!-- reports:begin -->`
+and `<!-- reports:end -->`) of every report with a link and its summary; text
+outside the markers stays as written. KBs without these settings behave as before.
+
 #### Enrichment backends
 
 Each enrichment step is routed to a backend by the KB's `config/kb.yaml`
