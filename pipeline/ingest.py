@@ -720,11 +720,35 @@ def enrich_glossary(paths: dict, framework_path: Path, article_md: str, source_m
 
 # ── Nav update ────────────────────────────────────────────────────────────────
 
+_YEARS_BEGIN = "<!-- years:begin -->"
+_YEARS_END = "<!-- years:end -->"
+
+
+def _link_year_from_reports_index(docs_root: Path, year: str) -> None:
+    """Keep a code-owned list of year overview links (newest first) on
+    ``reports/index.md``, when that page exists. Text outside the markers is
+    left alone."""
+    index = docs_root / "reports" / "index.md"
+    if not index.exists():
+        return
+    text = index.read_text(encoding="utf-8")
+    if _YEARS_BEGIN not in text:
+        text = text.rstrip() + f"\n\n{_YEARS_BEGIN}\n{_YEARS_END}\n"
+    head, rest = text.split(_YEARS_BEGIN, 1)
+    block, tail = rest.split(_YEARS_END, 1)
+    years = set(re.findall(r"\[(\d{4})\]\(\1/index\.md\)", block)) | {year}
+    links = "\n".join(f"- [{y}]({y}/index.md)" for y in sorted(years, reverse=True))
+    new = f"{head}{_YEARS_BEGIN}\n\n{links}\n\n{_YEARS_END}{tail}"
+    if new != text:
+        index.write_text(new, encoding="utf-8")
+
+
 def ensure_year_index(docs_root: Path, year: str) -> Path:
     """Create ``reports/<year>/index.md`` when it is missing, so the nav's
     "Overview" entry for that year resolves and a --strict build passes.
     An existing page (often hand-written) is never touched."""
     index = docs_root / "reports" / year / "index.md"
+    _link_year_from_reports_index(docs_root, year)
     if not index.exists():
         index.parent.mkdir(parents=True, exist_ok=True)
         index.write_text(
