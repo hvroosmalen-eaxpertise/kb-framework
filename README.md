@@ -1,6 +1,6 @@
 # kb-framework
 
-Shared framework for EAXpertise knowledge bases. Contains the rules, schemas, agent prompts, and pipeline scripts that drive content ingestion and quality for any knowledge base built on this framework — currently used by [EurSuRA-kb](../EurSuRA-kb).
+Shared framework for EAXpertise knowledge bases. Contains the rules, schemas, agent prompts, and pipeline scripts that drive content ingestion and quality for any knowledge base built on this framework — currently used by [EurSuRA-kb](../EurSuRA-kb), digital-sustainability-kb, Claude-kb and AI-kb.
 
 ## Structure
 
@@ -124,7 +124,15 @@ On success the pipeline:
 
 A new report is added to the `Reports` nav under its year; when that year's
 `reports/<year>/index.md` overview page is missing, ingest creates a short
-draft one (an existing page is never touched).
+draft one (an existing page is never touched). When the KB has a
+`docs/reports/index.md`, ingest also keeps a code-owned list of links to every
+year overview on it (between `<!-- years:begin -->` and `<!-- years:end -->`,
+newest first).
+
+The tagger's YAML is parsed leniently: scalar values with an unquoted `: `
+(a title such as `AI in Finance: The Decision Advantage`) are quoted first, and
+a `source_year` outside 1900–next year (the template's `0`) is dropped, so the
+page falls back to the ingest year.
 
 Failed sources move to `pipeline/failed/` with a log entry in `logs/ingestion.log`.
 
@@ -147,6 +155,20 @@ summary, topics) and the glossary is still updated. With `year_summaries`, the
 year's overview page gets a code-owned list (between `<!-- reports:begin -->`
 and `<!-- reports:end -->`) of every report with a link and its summary; text
 outside the markers stays as written. KBs without these settings behave as before.
+
+Word charts and SmartArt are rendered by docling through LibreOffice; without
+`soffice` on the PATH, embedded pictures still come through but charts may be
+missing, and ingest logs an `IMAGES_PARTIAL` warning. Design notes:
+[`docs/specs/2026-12-17-verbatim-reports-design.md`](docs/specs/2026-12-17-verbatim-reports-design.md).
+
+#### SDGs (only for KBs that track them)
+
+The `sdg` frontmatter field, the SDG column of the cross-reference matrix and
+`docs/sdg-summary.md` exist only when a KB uses SDGs: `sdg: true` in
+`config/kb.yaml`, or an `SDG` domain. A KB without a `domains` key keeps the
+legacy behaviour (SDGs on). A KB that lists domains without SDG (AI-kb,
+digital-sustainability-kb, Claude-kb) gets no SDG output and the tagger is not
+asked for SDGs.
 
 #### Enrichment backends
 
@@ -226,7 +248,7 @@ pip install anthropic pypdf pyyaml python-dotenv mkdocs mkdocs-material
    my-kb/
    ├── config/kb.yaml        # name, framework_path, default_source_body, domains
    ├── docs/                 # MkDocs content root
-   ├── pipeline/inbox/       # drop .pdf or .md sources here
+   ├── pipeline/inbox/       # drop .pdf, .docx or .md sources here
    ├── pipeline/processed/
    ├── pipeline/failed/
    ├── logs/
@@ -236,7 +258,10 @@ pip install anthropic pypdf pyyaml python-dotenv mkdocs mkdocs-material
 2. Set `framework_path: ../kb-framework` in `config/kb.yaml`.
 3. Declare a `domains:` map in `config/kb.yaml` (domain tag → canonical page path), e.g.
    `ESRS: standards/esrs/index.md`. Both `ingest.py` (Layer-1 merge) and `bootstrap.py`
-   read it; without it, sources are filed only as standalone reports.
+   read it; without it, sources are filed only as standalone reports. The keys are also
+   the only `domain` tags the tagger may use; `domains: {}` means every source is a report.
+   Optionally add an `ingest:` block (`verbatim`, `year_summaries`) to keep sources 1:1
+   instead of rewriting them (see *Verbatim report pages*).
 4. Run `python ../kb-framework/pipeline/ingest.py --kb .` to grow the KB one source at a time,
    or `python ../kb-framework/pipeline/bootstrap.py --kb . --clean` to build it from scratch
    toward the `mkdocs.yml` nav blueprint.
@@ -244,3 +269,4 @@ pip install anthropic pypdf pyyaml python-dotenv mkdocs mkdocs-material
 ## Related
 
 - [EurSuRA-kb](https://github.com/hvroosmalen-eaxpertise/EurSuRA-kb) — the EurSuRA knowledge base built on this framework
+- digital-sustainability-kb, Claude-kb and AI-kb — sibling KBs on the same framework (AI-kb uses verbatim report pages)
