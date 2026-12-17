@@ -60,3 +60,21 @@ viewer never shows, plus doubled list bullets.
 `tests/test_figures.py` covers the decoration rule (`is_decorative`): full-page
 captionless art is dropped, cover art is dropped, captioned pictures and
 mid-document pictures are kept. `tests/test_pdf_clean.py` covers the text clean-up.
+
+## Update 2026-12-17: inline pictures for verbatim sources
+
+KBs that keep sources 1:1 (`ingest.verbatim`, see
+[`2026-12-17-verbatim-reports-design.md`](2026-12-17-verbatim-reports-design.md))
+do not get a Figures section. `figures.inline_images` puts each picture back at
+its `<!-- image -->` placeholder, in reading order, with its caption. Only the
+`min_px` rule applies there; the decoration rules do not, because the copy should
+match the document. Word documents go through `figures.convert_docx`.
+
+Limits seen on the first AI-kb sources (a 425-page PDF among them):
+
+- a figure number taken from the neighbouring figure (18 of 113 checked);
+- small multiples below `min_px` missing;
+- a chart docling did not detect as a picture (missing), and a garbled heading
+  above a chart;
+- Word charts and SmartArt need LibreOffice to render (`IMAGES_PARTIAL` warning).
+

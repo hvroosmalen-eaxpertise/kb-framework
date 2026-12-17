@@ -1,6 +1,6 @@
 # kb-framework
 
-Shared framework for EAXpertise knowledge bases. Contains the rules, schemas, agent prompts, and pipeline scripts that drive content ingestion and quality for any knowledge base built on this framework — currently used by [EurSuRA-kb](../EurSuRA-kb).
+Shared framework for EAXpertise knowledge bases. Contains the rules, schemas, agent prompts, and pipeline scripts that drive content ingestion and quality for any knowledge base built on this framework — currently used by [EurSuRA-kb](../EurSuRA-kb), digital-sustainability-kb, Claude-kb and AI-kb.
 
 ## Structure
 
@@ -20,6 +20,9 @@ Each agent is a markdown file containing a system prompt used by `pipeline/inges
 | Agent | Purpose |
 |---|---|
 | [`wikipedia-style.md`](agents/wikipedia-style.md) | Rewrites raw extracted text into a neutral encyclopaedic article |
+| [`wikipedia-section.md`](agents/wikipedia-section.md) | Rewrites later chunks of a long source as further sections of that article |
+| [`domain-merge.md`](agents/domain-merge.md) | Merges new source material into a domain's canonical page (merge, not overwrite) |
+| [`synthesizer.md`](agents/synthesizer.md) | Composes cross-domain synthesis (insight) pages (`query.py --synthesis`) |
 | [`tagger.md`](agents/tagger.md) | Generates YAML frontmatter (title, domain, content_type, status) |
 | [`summarizer.md`](agents/summarizer.md) | Produces a one-paragraph summary for the frontmatter `summary` field |
 | [`term-enricher.md`](agents/term-enricher.md) | Extracts domain terms and proposes glossary entries |
@@ -70,7 +73,8 @@ content.
 | [`orchestrate.py`](pipeline/orchestrate.py) | Everyday loop: ingest the inbox, then finalise (regenerate → scaffold → reconcile links → lint → strict build → commit → push) |
 | [`finalize.py`](pipeline/finalize.py) | The finalise sequence on its own (no ingest); shared by `orchestrate.py` and `bootstrap.py`. Use `--no-push` to commit for review. Note: regenerate still makes paid Claude calls (`--model`/`--synthesis`), so this is *not* free even without ingest |
 | [`rebuild.py`](pipeline/rebuild.py) | Run `mkdocs build` and optionally commit + push the result |
-| [`query.py`](pipeline/query.py) | Regenerate derived artefacts: `--synthesis`, `--cross-ref`, `--model`, `--catalog` |
+| [`query.py`](pipeline/query.py) | Regenerate derived artefacts: `--synthesis`, `--cross-ref`, `--model`, `--catalog`, `--sdg-summary` (SDG KBs only) |
+| [`backfill_figures.py`](pipeline/backfill_figures.py) | Add the Figures section to pages ingested before figures existed (`--dry-run`, `--only <name>`) |
 | [`lint.py`](pipeline/lint.py) | Health-check the KB: orphans, stale/dangling sources, missing cross-refs; `--deep` adds contradiction detection |
 | [`bootstrap.py`](pipeline/bootstrap.py) | Build a structured wiki from scratch toward the `mkdocs.yml` nav blueprint (`--clean` for a true reset) |
 | [`usage.py`](pipeline/usage.py) | Token-usage accounting for every Claude call; tally a run with `--kb <path>` |
@@ -96,7 +100,7 @@ rewrite) and the tagger only fills missing required fields (`content_type`,
 On success the pipeline:
 1. Extracts content (PDF → `docling`, with `pypdf` as last-resort fallback; MD → read verbatim), then guards
    readability — a PDF that extracts to near-empty text or high-volume mojibake
-   (broken font map) fails loud to `pipeline/failed/` rather than being hallucinated over
+   (broken font map) fails loud to `pipeline/needs-ocr/` rather than being hallucinated over
 2. For raw sources, rewrites the content in Wikipedia style
 3. Generates YAML frontmatter (raw), or fills gaps in authored frontmatter. The
    tagger only offers the `domain` tags of the KB being ingested (its
@@ -124,9 +128,17 @@ On success the pipeline:
 
 A new report is added to the `Reports` nav under its year; when that year's
 `reports/<year>/index.md` overview page is missing, ingest creates a short
-draft one (an existing page is never touched).
+draft one (an existing page is never touched). When the KB has a
+`docs/reports/index.md`, ingest also keeps a code-owned list of links to every
+year overview on it (between `<!-- years:begin -->` and `<!-- years:end -->`,
+newest first).
 
-Failed sources move to `pipeline/failed/` with a log entry in `logs/ingestion.log`.
+The tagger's YAML is parsed leniently: scalar values with an unquoted `: `
+(a title such as `AI in Finance: The Decision Advantage`) are quoted first, and
+a `source_year` outside 1900–next year (the template's `0`) is dropped, so the
+page falls back to the ingest year.
+
+Failed sources move to `pipeline/failed/` (unreadable PDFs to `pipeline/needs-ocr/`) with a log entry in `logs/ingestion.log`.
 
 #### Verbatim report pages (opt-in per KB)
 
@@ -147,6 +159,20 @@ summary, topics) and the glossary is still updated. With `year_summaries`, the
 year's overview page gets a code-owned list (between `<!-- reports:begin -->`
 and `<!-- reports:end -->`) of every report with a link and its summary; text
 outside the markers stays as written. KBs without these settings behave as before.
+
+Word charts and SmartArt are rendered by docling through LibreOffice; without
+`soffice` on the PATH, embedded pictures still come through but charts may be
+missing, and ingest logs an `IMAGES_PARTIAL` warning. Design notes:
+[`docs/specs/2026-12-17-verbatim-reports-design.md`](docs/specs/2026-12-17-verbatim-reports-design.md).
+
+#### SDGs (only for KBs that track them)
+
+The `sdg` frontmatter field, the SDG column of the cross-reference matrix and
+`docs/sdg-summary.md` exist only when a KB uses SDGs: `sdg: true` in
+`config/kb.yaml`, or an `SDG` domain. A KB without a `domains` key keeps the
+legacy behaviour (SDGs on). A KB that lists domains without SDG (AI-kb,
+digital-sustainability-kb, Claude-kb) gets no SDG output and the tagger is not
+asked for SDGs.
 
 #### Enrichment backends
 
@@ -226,9 +252,10 @@ pip install anthropic pypdf pyyaml python-dotenv mkdocs mkdocs-material
    my-kb/
    ├── config/kb.yaml        # name, framework_path, default_source_body, domains
    ├── docs/                 # MkDocs content root
-   ├── pipeline/inbox/       # drop .pdf or .md sources here
+   ├── pipeline/inbox/       # drop .pdf, .docx or .md sources here
    ├── pipeline/processed/
    ├── pipeline/failed/
+   ├── pipeline/needs-ocr/
    ├── logs/
    ├── mkdocs.yml
    └── .env                  # ANTHROPIC_API_KEY=...
@@ -236,7 +263,10 @@ pip install anthropic pypdf pyyaml python-dotenv mkdocs mkdocs-material
 2. Set `framework_path: ../kb-framework` in `config/kb.yaml`.
 3. Declare a `domains:` map in `config/kb.yaml` (domain tag → canonical page path), e.g.
    `ESRS: standards/esrs/index.md`. Both `ingest.py` (Layer-1 merge) and `bootstrap.py`
-   read it; without it, sources are filed only as standalone reports.
+   read it; without it, sources are filed only as standalone reports. The keys are also
+   the only `domain` tags the tagger may use; `domains: {}` means every source is a report.
+   Optionally add an `ingest:` block (`verbatim`, `year_summaries`) to keep sources 1:1
+   instead of rewriting them (see *Verbatim report pages*).
 4. Run `python ../kb-framework/pipeline/ingest.py --kb .` to grow the KB one source at a time,
    or `python ../kb-framework/pipeline/bootstrap.py --kb . --clean` to build it from scratch
    toward the `mkdocs.yml` nav blueprint.
@@ -244,3 +274,4 @@ pip install anthropic pypdf pyyaml python-dotenv mkdocs mkdocs-material
 ## Related
 
 - [EurSuRA-kb](https://github.com/hvroosmalen-eaxpertise/EurSuRA-kb) — the EurSuRA knowledge base built on this framework
+- digital-sustainability-kb, Claude-kb and AI-kb — sibling KBs on the same framework (AI-kb uses verbatim report pages)
