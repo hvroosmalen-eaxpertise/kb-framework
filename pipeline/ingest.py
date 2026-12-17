@@ -415,11 +415,30 @@ def _valid_year(value) -> bool:
     return 1900 <= year <= datetime.date.today().year + 1
 
 
+_SCALAR_LINE = re.compile(r"^(?P<key>[A-Za-z_]+):[ \t]+(?P<value>\S.*?)[ \t]*$")
+
+
+def _quote_colon_scalars(text: str) -> str:
+    """Quote top-level scalar values that contain ": " (e.g. a title like
+    ``KPMG Global AI in Finance: The Decision Advantage``), which a model
+    often returns unquoted and which is invalid YAML. Values that are already
+    quoted, lists, mappings or block scalars are left alone."""
+    out = []
+    for line in text.splitlines():
+        m = _SCALAR_LINE.match(line)
+        if m and ": " in m["value"] and m["value"][0] not in "\"'[{|>&*!":
+            value = m["value"].replace("\\", "\\\\").replace('"', '\\"')
+            line = f'{m["key"]}: "{value}"'
+        out.append(line)
+    return "\n".join(out)
+
+
 def parse_tagger_yaml(text: str) -> dict:
     """Parse the tagger's YAML, salvaging the known keys when a local model
     adds junk (e.g. echoes the whole article as an unquoted ``source_body:``
     value, which breaks YAML). Falls back to a minimal draft report."""
     text = text.split("\n---", 1)[0]          # anything after a closing --- is not YAML
+    text = _quote_colon_scalars(text)
     try:
         data = yaml.safe_load(text)
         if isinstance(data, dict):

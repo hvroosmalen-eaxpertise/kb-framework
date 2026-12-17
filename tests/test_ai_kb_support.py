@@ -272,3 +272,20 @@ def test_cross_ref_without_sdg_column(tmp_path: Path):
     text = (tmp_path / "docs" / "cross-reference-matrix.md").read_text(encoding="utf-8")
     assert "| Article | Domain | Topics |" in text and "SDG" not in text
     assert "| [A](reports/a.md) |  | agents |" in text
+
+
+def test_parse_tagger_yaml_survives_unquoted_colon_in_title():
+    fm = ingest.parse_tagger_yaml(
+        "title: KPMG Global AI in Finance: The Decision Advantage\n"
+        "summary: A survey: what CFOs say about \"AI\".\n"
+        "content_type: report\ndomain: []\nsource_year: 2026\n"
+        "topics:\n  - ai-in-finance\n  - cfo\nstatus: draft\n")
+    assert fm["title"] == "KPMG Global AI in Finance: The Decision Advantage"
+    assert fm["summary"] == 'A survey: what CFOs say about "AI".'
+    assert fm["source_year"] == 2026
+    assert fm["topics"] == ["ai-in-finance", "cfo"]
+
+
+def test_parse_tagger_yaml_keeps_quoted_values():
+    fm = ingest.parse_tagger_yaml('title: "Already: quoted"\ncontent_type: report\n')
+    assert fm["title"] == "Already: quoted"
