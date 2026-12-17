@@ -20,6 +20,9 @@ Each agent is a markdown file containing a system prompt used by `pipeline/inges
 | Agent | Purpose |
 |---|---|
 | [`wikipedia-style.md`](agents/wikipedia-style.md) | Rewrites raw extracted text into a neutral encyclopaedic article |
+| [`wikipedia-section.md`](agents/wikipedia-section.md) | Rewrites later chunks of a long source as further sections of that article |
+| [`domain-merge.md`](agents/domain-merge.md) | Merges new source material into a domain's canonical page (merge, not overwrite) |
+| [`synthesizer.md`](agents/synthesizer.md) | Composes cross-domain synthesis (insight) pages (`query.py --synthesis`) |
 | [`tagger.md`](agents/tagger.md) | Generates YAML frontmatter (title, domain, content_type, status) |
 | [`summarizer.md`](agents/summarizer.md) | Produces a one-paragraph summary for the frontmatter `summary` field |
 | [`term-enricher.md`](agents/term-enricher.md) | Extracts domain terms and proposes glossary entries |
@@ -70,7 +73,8 @@ content.
 | [`orchestrate.py`](pipeline/orchestrate.py) | Everyday loop: ingest the inbox, then finalise (regenerate → scaffold → reconcile links → lint → strict build → commit → push) |
 | [`finalize.py`](pipeline/finalize.py) | The finalise sequence on its own (no ingest); shared by `orchestrate.py` and `bootstrap.py`. Use `--no-push` to commit for review. Note: regenerate still makes paid Claude calls (`--model`/`--synthesis`), so this is *not* free even without ingest |
 | [`rebuild.py`](pipeline/rebuild.py) | Run `mkdocs build` and optionally commit + push the result |
-| [`query.py`](pipeline/query.py) | Regenerate derived artefacts: `--synthesis`, `--cross-ref`, `--model`, `--catalog` |
+| [`query.py`](pipeline/query.py) | Regenerate derived artefacts: `--synthesis`, `--cross-ref`, `--model`, `--catalog`, `--sdg-summary` (SDG KBs only) |
+| [`backfill_figures.py`](pipeline/backfill_figures.py) | Add the Figures section to pages ingested before figures existed (`--dry-run`, `--only <name>`) |
 | [`lint.py`](pipeline/lint.py) | Health-check the KB: orphans, stale/dangling sources, missing cross-refs; `--deep` adds contradiction detection |
 | [`bootstrap.py`](pipeline/bootstrap.py) | Build a structured wiki from scratch toward the `mkdocs.yml` nav blueprint (`--clean` for a true reset) |
 | [`usage.py`](pipeline/usage.py) | Token-usage accounting for every Claude call; tally a run with `--kb <path>` |
@@ -96,7 +100,7 @@ rewrite) and the tagger only fills missing required fields (`content_type`,
 On success the pipeline:
 1. Extracts content (PDF → `docling`, with `pypdf` as last-resort fallback; MD → read verbatim), then guards
    readability — a PDF that extracts to near-empty text or high-volume mojibake
-   (broken font map) fails loud to `pipeline/failed/` rather than being hallucinated over
+   (broken font map) fails loud to `pipeline/needs-ocr/` rather than being hallucinated over
 2. For raw sources, rewrites the content in Wikipedia style
 3. Generates YAML frontmatter (raw), or fills gaps in authored frontmatter. The
    tagger only offers the `domain` tags of the KB being ingested (its
@@ -134,7 +138,7 @@ The tagger's YAML is parsed leniently: scalar values with an unquoted `: `
 a `source_year` outside 1900–next year (the template's `0`) is dropped, so the
 page falls back to the ingest year.
 
-Failed sources move to `pipeline/failed/` with a log entry in `logs/ingestion.log`.
+Failed sources move to `pipeline/failed/` (unreadable PDFs to `pipeline/needs-ocr/`) with a log entry in `logs/ingestion.log`.
 
 #### Verbatim report pages (opt-in per KB)
 
@@ -251,6 +255,7 @@ pip install anthropic pypdf pyyaml python-dotenv mkdocs mkdocs-material
    ├── pipeline/inbox/       # drop .pdf, .docx or .md sources here
    ├── pipeline/processed/
    ├── pipeline/failed/
+   ├── pipeline/needs-ocr/
    ├── logs/
    ├── mkdocs.yml
    └── .env                  # ANTHROPIC_API_KEY=...
