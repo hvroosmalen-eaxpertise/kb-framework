@@ -336,7 +336,7 @@ def test_domain_synthesis_regenerates_block_and_keeps_intro(tmp_path: Path):
     assert "Both reports see growth; see State of AI." in text and "Title to drop" not in text
     assert "### [Adoption Puzzle](../../reports/2025/bcg.md)\n\nFew scale." in text
     assert "AI Index" not in text                           # other domain
-    assert "=== State of AI (2026) ===" in seen[0] and "![x]" not in seen[0]
+    assert "=== State of AI (2026) ===" in seen[0] and "![x]" not in seen[0] and "Body of mck." in seen[0]
     # second run replaces the block instead of appending
     ds.regenerate(tmp_path, FW, cfg, call=lambda s, u: "Updated.", log=lambda m: None)
     text = page.read_text(encoding="utf-8")
@@ -351,3 +351,27 @@ def test_domain_synthesis_creates_missing_page(tmp_path: Path):
     text = (tmp_path / "docs" / "domains" / "agents" / "index.md").read_text(encoding="utf-8")
     assert text.startswith("---\ntitle: AI agents\ndomain: [AGENTS]\ncontent_type: topic")
     assert "One source." in text
+
+
+def test_select_excerpt_picks_matching_chapters_and_skips_toc():
+    toc = "## Contents\n\n" + "\n".join(f"Chapter {i} .......... {i*10}" for i in range(1, 9))
+    body = (toc + "\n\n## Chapter 1: Research and Development\n\n" + "Models and compute. " * 200
+            + "\n\n## Chapter 7: Policy and Governance\n\n"
+            + "The EU AI Act sets rules for regulation and governance of AI. " * 40
+            + "\n\n## Chapter 8: Education\n\n" + "Schools and students. " * 200)
+    terms = ds._terms("GOVERNANCE AI governance and regulation EU AI Act ethics responsible")
+    out = ds.select_excerpt(body, terms, 2500)
+    assert out.startswith("## Chapter 7: Policy and Governance")
+    assert "Contents" not in out and "Schools" not in out
+    assert len(out) <= 2500 + 20
+
+
+def test_select_excerpt_falls_back_to_start():
+    assert ds.select_excerpt("Plain text without matches.", {"zzzzzz"}, 10) == "Plain text"
+
+
+def test_build_input_spreads_the_budget(tmp_path: Path):
+    reports = [{"title": f"R{i}", "year": 2026, "summary": "S", "body": "x " * 20000} for i in range(3)]
+    text = ds.build_input("AGENTS", "AI agents", "agents", reports)
+    assert text.count("=== R") == 3
+    assert len(text) < ds.TOTAL_CHARS + 2000
