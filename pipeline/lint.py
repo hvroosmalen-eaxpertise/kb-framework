@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 from query import load_articles, call_claude, load_agent_prompt, _strip_frontmatter
-from ingest import resolve_enrich, enrich_call
+from ingest import resolve_enrich, enrich_call, is_verbatim_source
 
 Finding = tuple[str, str, str]  # (kind, path, detail)
 
@@ -19,6 +19,14 @@ WIKILINK_RE = re.compile(r"\[\[([^\]|]+?)(?:\|[^\]]+)?\]\]")
 HEADING_RE = re.compile(r"^#{2,3}\s+(.+?)\s*#*$", re.MULTILINE)
 CONTRA_RE = re.compile(r"^CONTRADICTION\s+(.+?)\s+vs\s+(.+?):\s*(.+)$", re.MULTILINE)
 DEFAULT_HARD_FAIL = ["ORPHAN", "STALE"]
+# Code-owned blocks (<!-- reports:begin --> ... <!-- reports:end -->, domain:,
+# years:, figures:) are rewritten by the pipeline, so links added there by hand
+# would not survive; they are left out of the cross-reference check.
+MARKER_BLOCK_RE = re.compile(r"<!--\s*([\w-]+):begin\b[^>]*-->.*?<!--\s*\1:end\b[^>]*-->", re.S)
+# Headings and the text of Markdown links are not prose: a page title or a link
+# to a page already points somewhere, so a term there needs no extra wikilink.
+HEADING_LINE_RE = re.compile(r"(?m)^#{1,6}\s.*$")
+MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\([^)]*\)")
 
 
 def load(kb_root: Path) -> list[dict]:
@@ -146,14 +154,33 @@ def _glossary_terms(articles: list[dict]) -> list[str]:
     return []
 
 
-def check_missing_xrefs(articles: list[dict], ignore: set[str]) -> list[Finding]:
+def _xref_exempt(a: dict, kb_config: dict | None) -> bool:
+    """Pages whose text is not written by hand: generated pages, and report
+    pages that are 1:1 copies of their source (``ingest.verbatim``)."""
+    fm = a["frontmatter"] or {}
+    if fm.get("generated"):
+        return True
+    src = fm.get("source_file")
+    return (str(fm.get("content_type", "")).lower() == "report" and bool(src)
+            and is_verbatim_source(Path(str(src)), kb_config))
+
+
+def check_missing_xrefs(articles: list[dict], ignore: set[str],
+                        kb_config: dict | None = None) -> list[Finding]:
+    """XREF: hand-written text mentions a glossary term without a [[wikilink]].
+
+    Generated pages, verbatim report copies and code-owned marker blocks are
+    skipped: links there would be overwritten (or would break the 1:1 copy).
+    Headings and Markdown link text are not counted as mentions."""
     terms = _glossary_terms(articles)
     findings: list[Finding] = []
     for a in articles:
         rel = a["rel_path"].as_posix()
-        if rel == "glossary.md":
+        if rel == "glossary.md" or _xref_exempt(a, kb_config):
             continue
-        plain = re.sub(r"\s+", " ", WIKILINK_RE.sub(" ", a["text"]).lower())
+        text = MARKER_BLOCK_RE.sub(" ", a["text"])
+        text = MD_LINK_RE.sub(" ", HEADING_LINE_RE.sub(" ", text))
+        plain = re.sub(r"\s+", " ", WIKILINK_RE.sub(" ", text).lower())
         for term in terms:
             n = _norm(term)
             if n in ignore:
@@ -251,7 +278,7 @@ def run_deterministic(kb_root: Path, config: dict) -> tuple[list[Finding], bool]
     findings += check_orphans(articles, nav)
     findings += check_dangling_sources(articles)
     findings += check_stale(articles)
-    findings += check_missing_xrefs(articles, ignore)
+    findings += check_missing_xrefs(articles, ignore, config)
     findings += check_glossary_hygiene(articles, allow_scoped)
     findings += check_unreviewed(articles)
     findings += check_report_type(articles)

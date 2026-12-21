@@ -374,6 +374,8 @@ def tagger_prompt(framework_path: Path, kb_config: dict | None = None) -> str:
     gets ``domain: []`` (everything becomes a report). A KB without a
     ``domains`` key keeps the prompt exactly as written in agents/tagger.md.
     The KB's ``description`` replaces the generic "sustainability" audience.
+    An optional ``report_types:`` list adds a ``report_type`` field with those
+    values, so new report pages arrive already typed.
     """
     prompt = load_agent_prompt(framework_path, "tagger")
     kb_config = kb_config or {}
@@ -389,6 +391,12 @@ def tagger_prompt(framework_path: Path, kb_config: dict | None = None) -> str:
             line += ("; choose only those the article substantively covers, where:\n"
                      + "\n".join(f"  - {t}: {_desc(t)}" for t in tags if _desc(t)))
         prompt = _TAGGER_DOMAIN_LINE.sub(lambda m: line, prompt, count=1)
+    report_types = [str(t) for t in (kb_config.get("report_types") or [])]
+    if report_types:
+        prompt = prompt.replace('content_type: ""\n', 'content_type: ""\nreport_type: ""\n', 1)
+        prompt = re.sub(r"(?m)^(- content_type: .*\n)", lambda m: m.group(1) + (
+            "- report_type: for a report, one of " + " | ".join(report_types)
+            + "; otherwise leave it empty\n"), prompt, count=1)
     if not uses_sdg(kb_config):
         prompt = re.sub(r"(?m)^(sdg: \[\]|- sdg: .*)\n", "", prompt)
     if kb_config.get("description"):
