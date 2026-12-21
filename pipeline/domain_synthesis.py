@@ -26,8 +26,12 @@ import yaml
 
 BEGIN = "<!-- domain:begin -->"
 END = "<!-- domain:end -->"
-EXCERPT_CHARS = 3000
-MAX_REPORTS = 12          # newest first; keeps the prompt inside a 32K context
+TOTAL_CHARS = 24000       # all excerpts together; keeps the prompt inside a 32K context
+MIN_CHARS = 2000          # per report, however many reports a domain has
+MAX_REPORTS = 12          # newest first
+_HEADING = re.compile(r"^#{1,4}\s+(.+)$", re.M)
+_STOP = set("""a an and are as at be by for from in into is it of on or that the this to with
+over under its their than how what which who why when where can not no new more most""".split())
 _WIKILINK = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]")
 
 
@@ -63,17 +67,75 @@ def reports_for_domain(docs_root: Path, tag: str) -> list[dict]:
             "title": " ".join(str(fm.get("title") or path.stem).split()),
             "year": fm.get("source_year") or path.parent.name,
             "summary": " ".join(str(fm.get("summary") or "").split()),
-            "excerpt": re.sub(r"!\[[^\]]*\]\([^)]*\)", "", body)[:EXCERPT_CHARS],
+            "body": re.sub(r"!\[[^\]]*\]\([^)]*\)", "", body),
         })
     out.sort(key=lambda r: (str(r["year"]), r["title"].lower()), reverse=True)
     return out
 
 
-def build_input(tag: str, title: str, description: str, reports: list[dict]) -> str:
+def _terms(text: str) -> set[str]:
+    """Lower-case word stems (first 6 letters) without stop words."""
+    return {w[:6] for w in re.findall(r"[a-z][a-z-]{2,}", text.lower()) if w not in _STOP}
+
+
+def split_sections(body: str) -> list[tuple[str, str]]:
+    """``(heading, text)`` per Markdown section, in document order."""
+    marks = list(_HEADING.finditer(body))
+    if not marks:
+        return [("", body)]
+    out = [("", body[:marks[0].start()])] if marks[0].start() else []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(body)
+        out.append((m.group(1).strip(), body[m.start():end]))
+    return out
+
+
+def _looks_like_toc(text: str) -> bool:
+    """A table of contents: mostly short lines ending in page numbers or dot leaders."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    if len(lines) < 5:
+        return False
+    tocish = sum(bool(re.search(r"(\.{3,}|\s)\d{1,3}\s*\|?\s*$", l)) for l in lines)
+    return tocish / len(lines) > 0.5
+
+
+def select_excerpt(body: str, domain_terms: set[str], budget: int) -> str:
+    """The sections of a report that best match the domain, up to ``budget``
+    characters, kept in document order. A section scores by how many domain
+    terms its heading (weighted x3) and text contain, per 1,000 characters so
+    long sections do not win by size alone. Tables of contents are skipped.
+    With no matching section, the start of the report is used."""
+    scored = []
+    for i, (heading, text) in enumerate(split_sections(body)):
+        if not text.strip() or _looks_like_toc(text):
+            continue
+        words = re.findall(r"[a-z][a-z-]{2,}", text.lower())
+        hits = sum(w[:6] in domain_terms for w in words)
+        head_hits = len(_terms(heading) & domain_terms)
+        score = 3 * head_hits + hits * 1000 / max(len(text), 1000)
+        scored.append((score, i, text))
+    picked, used = [], 0
+    for score, i, text in sorted(scored, key=lambda t: -t[0]):
+        if score <= 0 or used >= budget:
+            break
+        chunk = text[: budget - used]
+        picked.append((i, chunk))
+        used += len(chunk)
+    if not picked:
+        return body[:budget]
+    return "\n\n[...]\n\n".join(t.strip() for _, t in sorted(picked))
+
+
+def build_input(tag: str, title: str, description: str, reports: list[dict],
+                keywords: list[str] | None = None) -> str:
+    reports = reports[:MAX_REPORTS]
+    domain_terms = _terms(" ".join([tag.replace("-", " "), title, description, *(keywords or [])]))
+    budget = max(MIN_CHARS, TOTAL_CHARS // max(len(reports), 1))
     parts = [f"DOMAIN: {tag} — {title}", f"DESCRIPTION: {description or title}", "", "REPORTS:"]
-    for r in reports[:MAX_REPORTS]:
+    for r in reports:
+        excerpt = select_excerpt(r.get("body", r.get("excerpt", "")), domain_terms, budget)
         parts += ["", f"=== {r['title']} ({r['year']}) ===", f"Summary: {r['summary']}",
-                  "Excerpt:", r["excerpt"]]
+                  "Excerpts (the parts of this report most relevant to the domain):", excerpt]
     return "\n".join(parts)
 
 
@@ -119,6 +181,12 @@ def domain_meta(kb_config: dict, tag: str) -> tuple[str, str]:
     return tag, str(desc)
 
 
+def domain_keywords(kb_config: dict, tag: str) -> list[str]:
+    """Optional ``keywords:`` of a domain, to steer which sections are picked."""
+    desc = ((kb_config or {}).get("domain_descriptions") or {}).get(tag) or {}
+    return [str(k) for k in (desc.get("keywords") or [])] if isinstance(desc, dict) else []
+
+
 def regenerate(kb_root: Path, framework_path: Path, kb_config: dict,
                tags: list[str] | None = None, call=None, log=print) -> list[Path]:
     """Regenerate the block on each domain page (all domains, or ``tags``).
@@ -150,7 +218,8 @@ def regenerate(kb_root: Path, framework_path: Path, kb_config: dict,
         reports = reports_for_domain(docs_root, tag)
         synthesis = ""
         if reports:
-            synthesis = clean_synthesis(call(prompt, build_input(tag, title, description, reports)))
+            synthesis = clean_synthesis(call(prompt, build_input(
+                tag, title, description, reports, domain_keywords(kb_config, tag))))
         page.write_text(splice(page.read_text(encoding="utf-8"), render_block(synthesis, reports, page)),
                         encoding="utf-8")
         log(f"DOMAIN_SYNTHESIS {tag}: {len(reports)} report(s) → {rel}")

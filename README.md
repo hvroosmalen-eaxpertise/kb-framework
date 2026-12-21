@@ -179,7 +179,9 @@ domain_descriptions:            # also shown to the tagger, so it picks tags wel
 every ingest regenerates a code-owned block (between `<!-- domain:begin -->` and
 `<!-- domain:end -->`) on each domain page the report is tagged with: a
 **Synthesis** written by the `synthesis` backend from the domain's reports
-(title, year, summary and an excerpt each; agent `agents/domain-synthesis.md`),
+(title, year, summary and the sections of each report that best match the
+domain's title, description and optional `keywords:`, about 24,000 characters in
+total, tables of contents skipped; agent `agents/domain-synthesis.md`),
 followed by a **Reports** list with link and summary. The hand-written intro above
 the block stays. A missing domain page is created with `content_type: topic`.
 Regenerate all domains at any time with
