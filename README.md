@@ -319,6 +319,8 @@ so the published GitHub Pages site shows no broken chat button. It keeps the
 last 50 messages per KB in the browser, has a Clear button, and recalls earlier
 questions with the up and down arrow keys. The API has `GET /health`,
 `POST /query {q, top_k?}` and `POST /reindex {full?}`.
+Design notes:
+[`docs/specs/2026-12-21-chat-design.md`](docs/specs/2026-12-21-chat-design.md).
 
 ### Rebuilding the site
 
