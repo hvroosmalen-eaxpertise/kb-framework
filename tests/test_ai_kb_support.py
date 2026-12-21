@@ -289,3 +289,65 @@ def test_parse_tagger_yaml_survives_unquoted_colon_in_title():
 def test_parse_tagger_yaml_keeps_quoted_values():
     fm = ingest.parse_tagger_yaml('title: "Already: quoted"\ncontent_type: report\n')
     assert fm["title"] == "Already: quoted"
+
+
+# ── domain synthesis (verbatim KBs) ──────────────────────────────────────────
+
+import domain_synthesis as ds
+
+
+def _report(docs: Path, year: str, name: str, title: str, domains: str, summary: str):
+    p = docs / "reports" / year / f"{name}.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(f"---\ntitle: {title}\ndomain: {domains}\nsummary: {summary}\n"
+                 f"source_year: {year}\n---\n\n# {title}\n\n![x](../../a.png)\n\nBody of {name}.\n",
+                 encoding="utf-8")
+    return p
+
+
+def test_tagger_prompt_lists_domain_descriptions():
+    prompt = ingest.tagger_prompt(FW, {"domains": {"ADOPTION": "a.md", "AGENTS": "b.md"},
+                                       "domain_descriptions": {"ADOPTION": "AI in organisations",
+                                                               "AGENTS": {"title": "Agents",
+                                                                          "description": "AI agents"}}})
+    assert "- domain: one or more of ADOPTION | AGENTS" in prompt
+    assert "  - ADOPTION: AI in organisations" in prompt and "  - AGENTS: AI agents" in prompt
+
+
+def test_domain_synthesis_regenerates_block_and_keeps_intro(tmp_path: Path):
+    docs = tmp_path / "docs"
+    _report(docs, "2026", "mck", "State of AI", "[ADOPTION]", "Adoption grows.")
+    _report(docs, "2025", "bcg", "Adoption Puzzle", "[ADOPTION, LANDSCAPE]", "Few scale.")
+    _report(docs, "2026", "idx", "AI Index", "[LANDSCAPE]", "Index.")
+    page = docs / "domains" / "adoption" / "index.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntitle: AI adoption\n---\n\n# AI adoption\n\nMy intro.\n", encoding="utf-8")
+    cfg = {"domains": {"ADOPTION": "domains/adoption/index.md"},
+           "domain_descriptions": {"ADOPTION": {"title": "AI adoption", "description": "AI in organisations"}}}
+    seen = []
+
+    def call(system, user):
+        seen.append(user)
+        return "# Title to drop\n\nBoth reports see growth; see [[State of AI]].\n"
+
+    ds.regenerate(tmp_path, FW, cfg, call=call, log=lambda m: None)
+    text = page.read_text(encoding="utf-8")
+    assert "My intro." in text
+    assert "Both reports see growth; see State of AI." in text and "Title to drop" not in text
+    assert "### [Adoption Puzzle](../../reports/2025/bcg.md)\n\nFew scale." in text
+    assert "AI Index" not in text                           # other domain
+    assert "=== State of AI (2026) ===" in seen[0] and "![x]" not in seen[0]
+    # second run replaces the block instead of appending
+    ds.regenerate(tmp_path, FW, cfg, call=lambda s, u: "Updated.", log=lambda m: None)
+    text = page.read_text(encoding="utf-8")
+    assert text.count(ds.BEGIN) == 1 and "Updated." in text and "Both reports" not in text
+
+
+def test_domain_synthesis_creates_missing_page(tmp_path: Path):
+    _report(tmp_path / "docs", "2026", "a", "A", "[AGENTS]", "S.")
+    cfg = {"domains": {"AGENTS": "domains/agents/index.md"},
+           "domain_descriptions": {"AGENTS": {"title": "AI agents", "description": "Agents and engineering"}}}
+    ds.regenerate(tmp_path, FW, cfg, call=lambda s, u: "One source.", log=lambda m: None)
+    text = (tmp_path / "docs" / "domains" / "agents" / "index.md").read_text(encoding="utf-8")
+    assert text.startswith("---\ntitle: AI agents\ndomain: [AGENTS]\ncontent_type: topic")
+    assert "One source." in text
