@@ -128,10 +128,36 @@ def convert_pdf(pdf_path: str, scale: float = 2.0, describe: tuple | None = None
     return doc
 
 
+_LIBREOFFICE_DEFAULTS = (
+    r"C:\Program Files\LibreOffice\program\soffice.exe",
+    r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+)
+
+
+def find_libreoffice() -> str | None:
+    """Path of LibreOffice's soffice, or None. Looks at DOCLING_LIBREOFFICE_CMD,
+    then PATH, then the default install folders (a Windows install is usually
+    not on PATH)."""
+    import shutil
+    cmd = os.environ.get("DOCLING_LIBREOFFICE_CMD")
+    if cmd and Path(cmd).is_file():
+        return cmd
+    found = shutil.which("soffice") or shutil.which("libreoffice")
+    if found:
+        return found
+    return next((c for c in _LIBREOFFICE_DEFAULTS if Path(c).is_file()), None)
+
+
 @lru_cache(maxsize=2)
 def convert_docx(docx_path: str):
     """Convert a Word document once with docling (its images come along);
-    cached so text and images of one source come from a single run."""
+    cached so text and images of one source come from a single run. A
+    LibreOffice found outside PATH is handed to docling, so Word charts and
+    SmartArt can be rendered too."""
+    soffice = find_libreoffice()
+    if soffice and not os.environ.get("DOCLING_LIBREOFFICE_CMD"):
+        os.environ["DOCLING_LIBREOFFICE_CMD"] = soffice
     from docling.document_converter import DocumentConverter
     return DocumentConverter().convert(docx_path).document
 

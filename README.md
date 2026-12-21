@@ -165,9 +165,11 @@ year's overview page gets a code-owned list (between `<!-- reports:begin -->`
 and `<!-- reports:end -->`) of every report with a link and its summary; text
 outside the markers stays as written. KBs without these settings behave as before.
 
-Word charts and SmartArt are rendered by docling through LibreOffice; without
-`soffice` on the PATH, embedded pictures still come through but charts may be
-missing, and ingest logs an `IMAGES_PARTIAL` warning. Design notes:
+Word charts and SmartArt are rendered by docling through LibreOffice. The
+pipeline finds `soffice` via `DOCLING_LIBREOFFICE_CMD`, the PATH, or the default
+install folder (`C:\Program Files\LibreOffice\program` on Windows, the app
+bundle on macOS). Without it, embedded pictures still come through but charts
+may be missing, and ingest logs an `IMAGES_PARTIAL` warning. Design notes:
 [`docs/specs/2026-12-17-verbatim-reports-design.md`](docs/specs/2026-12-17-verbatim-reports-design.md).
 
 #### Domain synthesis (verbatim KBs)

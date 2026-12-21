@@ -952,8 +952,7 @@ def _inline_images(src_path: Path, article_md: str, out_path: Path, paths: dict,
                    fig_cfg: dict, slug: str, ingest_log: Path) -> str:
     """Verbatim sources: images back in place (figures.inline_images). Never
     fails the ingest: on any problem the placeholders are dropped."""
-    if src_path.suffix.lower() == ".docx" and not (shutil.which("soffice")
-                                                  or shutil.which("libreoffice")):
+    if src_path.suffix.lower() == ".docx" and not figures.find_libreoffice():
         log(ingest_log, "WARN", f"IMAGES_PARTIAL {src_path.name}: LibreOffice not found; "
             "embedded pictures are kept, but Word charts/SmartArt may be missing")
     try:
