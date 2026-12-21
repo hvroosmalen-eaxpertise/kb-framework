@@ -64,6 +64,7 @@ content.
 | Asset | Purpose |
 |---|---|
 | [`assets/javascripts/mermaid-toolbar.js`](assets/javascripts/mermaid-toolbar.js) | Client-side Mermaid diagram rendering with a toolbar (Copy source, Download SVG, Open SVG). Used by KBs that render ` ```mermaid ` blocks without relying on the MkDocs Material theme built-in loader. |
+| [`assets/javascripts/kb-chat.js`](assets/javascripts/kb-chat.js) | "Ask the KB" chat widget that talks to the local chat API of [`chat.py`](pipeline/chat.py). See [Ask the KB chatbot](#ask-the-kb-chatbot). |
 
 ## Pipeline Scripts
 
@@ -78,6 +79,7 @@ content.
 | [`lint.py`](pipeline/lint.py) | Health-check the KB: orphans, stale/dangling sources, missing cross-refs; `--deep` adds contradiction detection |
 | [`bootstrap.py`](pipeline/bootstrap.py) | Build a structured wiki from scratch toward the `mkdocs.yml` nav blueprint (`--clean` for a true reset) |
 | [`usage.py`](pipeline/usage.py) | Token-usage accounting for every Claude call; tally a run with `--kb <path>` |
+| [`chat.py`](pipeline/chat.py) | Local "Ask the KB" chatbot: `serve` (index + API), `index [--full]`, `ask "question"`. See [Ask the KB chatbot](#ask-the-kb-chatbot) |
 | [`sln_sync.py`](pipeline/sln_sync.py) | Mirror `docs/` into a Visual Studio solution's folders; idempotent, opt-in (no-op without a `.sln`). Runs at the end of `ingest.py` and standalone via `--kb <path>` |
 
 ### Ingesting a document
@@ -238,6 +240,62 @@ still passes.
 The Ollama backend supports an optional `timeout` key (seconds, default 1200)
 for slow hardware or large sources. PDFs exceeding 500K extracted characters
 trigger a `LARGE_SOURCE` warning at ingestion time.
+
+### Ask the KB chatbot
+
+A KB can get a chat widget that answers questions from its own pages, with
+links to the pages it used. Everything runs locally on Ollama; nothing leaves
+the machine and there is no API cost.
+
+How it works: `chat.py` cuts every page under `docs/` into chunks (per heading,
+about 1,500 characters, images and HTML stripped), embeds them with
+`nomic-embed-text` and stores them in `<kb>/.chat-index/` (add it to the KB's
+`.gitignore`). A question is embedded the same way, the closest chunks go to
+the chat model, and the answer cites them as `[1]`, `[2]`. Before each question
+the server checks whether pages changed and re-embeds only those, so a fresh
+ingest is picked up without a restart. It needs only the standard library and
+numpy.
+
+Start it from the KB root, next to `mkdocs serve`:
+
+```bash
+ollama pull nomic-embed-text            # once
+ollama pull qwen3.5:4b                  # once
+python ../kb-framework/pipeline/chat.py --kb . serve
+python ../kb-framework/pipeline/chat.py --kb . ask "What drives AI ROI?"   # without a browser
+```
+
+Settings, all optional, in `config/kb.yaml` (defaults shown):
+
+```yaml
+chat:
+  port: 8001                  # give each KB its own port
+  model: qwen3.5:4b           # writes the answers (fits a 6 GB GPU)
+  embed_model: nomic-embed-text
+  host: http://localhost:11434
+  top_k: 6                    # chunks per question
+  num_ctx: 8192
+  temperature: 0.2
+  max_tokens: 1024
+  timeout: 300
+  chunk_chars: 1500
+  exclude: [catalog.md, cross-reference-matrix.md, tags.md]
+```
+
+To show the widget, the KB adds two scripts to `mkdocs.yml`:
+
+```yaml
+extra_javascript:
+- assets/javascripts/kb-chat-config.js   # window.KB_CHAT = { api: "http://localhost:8003" };
+- assets/javascripts/kb-chat.js          # copied from kb-framework by hooks.py on_config
+```
+
+`kb-chat-config.js` is a one-line file the KB commits, with the same port as
+`chat.port`. The widget only appears when the site is served from localhost,
+so the published GitHub Pages site shows no broken chat button. It keeps the
+last 50 messages per KB in the browser, has a Clear button, and recalls earlier
+questions with the up and down arrow keys. The API has `GET /health`,
+`POST /query {q, top_k?}` and `POST /reindex {full?}`.
 
 ### Rebuilding the site
 
