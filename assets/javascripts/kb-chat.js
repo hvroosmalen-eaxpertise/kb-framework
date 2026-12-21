@@ -67,6 +67,44 @@
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(messages)); } catch (e) { /* in memory only */ }
   }
 
+  function escapeHtml(text) {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /* Minimal Markdown for model answers: **bold**, *italic*, `code`, headings,
+     and - / * / 1. lists. The text is escaped first, so no HTML from the model
+     reaches the page. */
+  function inlineMarkdown(s) {
+    return s
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+      .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, '$1<em>$2</em>');
+  }
+
+  function renderMarkdown(text) {
+    const out = [];
+    let list = null;   // 'ul' | 'ol' while inside a list
+    const closeList = () => { if (list) { out.push('</' + list + '>'); list = null; } };
+    escapeHtml(text).split('\n').forEach(line => {
+      const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
+      const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+      if (bullet || numbered) {
+        const kind = bullet ? 'ul' : 'ol';
+        if (list !== kind) { closeList(); out.push('<' + kind + '>'); list = kind; }
+        out.push('<li>' + inlineMarkdown((bullet || numbered)[1]) + '</li>');
+        return;
+      }
+      closeList();
+      if (heading) out.push('<p><strong>' + inlineMarkdown(heading[1]) + '</strong></p>');
+      else if (line.trim()) out.push('<p>' + inlineMarkdown(line) + '</p>');
+    });
+    closeList();
+    return out.join('');
+  }
+
   /* The sources the answer cites as [n]; all of them when it cites none. */
   function citedSources(text, citations) {
     if (!citations || !citations.length) return [];
@@ -114,7 +152,10 @@
     function render(msg) {
       const div = el('div', { class: 'kb-chat-message ' + msg.role });
       if (msg.ts) div.title = new Date(msg.ts).toLocaleString();
-      div.appendChild(el('div', { class: 'kb-chat-bubble' }, msg.text));
+      const bubble = el('div', { class: 'kb-chat-bubble' });
+      if (msg.role === 'assistant') bubble.innerHTML = renderMarkdown(msg.text);
+      else bubble.textContent = msg.text;
+      div.appendChild(bubble);
       const sources = msg.role === 'assistant' ? citedSources(msg.text, msg.citations) : [];
       if (sources.length) {
         const cites = el('div', { class: 'kb-chat-citations' }, 'Sources: ');
@@ -239,7 +280,13 @@
     .kb-chat-message { max-width: 88%; }
     .kb-chat-message.user { align-self: flex-end; }
     .kb-chat-message.assistant { align-self: flex-start; }
-    .kb-chat-bubble { padding: 10px 14px; border-radius: 16px; font-size: 0.8rem; line-height: 1.5; white-space: pre-wrap; }
+    .kb-chat-bubble { padding: 10px 14px; border-radius: 16px; font-size: 0.8rem; line-height: 1.5; }
+    .kb-chat-message.user .kb-chat-bubble { white-space: pre-wrap; }
+    .kb-chat-bubble p { margin: 0 0 0.5em; }
+    .kb-chat-bubble p:last-child { margin-bottom: 0; }
+    .kb-chat-bubble ul, .kb-chat-bubble ol { margin: 0 0 0.5em; padding-left: 1.4em; }
+    .kb-chat-bubble li { margin: 0.15em 0; }
+    .kb-chat-bubble code { font-size: 0.85em; }
     .kb-chat-message.user .kb-chat-bubble { background: var(--md-primary-fg-color); color: var(--md-primary-bg-color); border-bottom-right-radius: 4px; }
     .kb-chat-message.assistant .kb-chat-bubble { background: var(--md-code-bg-color); color: var(--md-code-fg-color); border-bottom-left-radius: 4px; }
     .kb-chat-citations { margin-top: 6px; font-size: 0.7rem; color: var(--md-default-fg-color--light); }
