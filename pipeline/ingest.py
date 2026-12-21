@@ -381,6 +381,13 @@ def tagger_prompt(framework_path: Path, kb_config: dict | None = None) -> str:
         tags = list(kb_config.get("domains") or {})
         line = ("- domain: one or more of " + " | ".join(tags) if tags else
                 "- domain: always [] (this knowledge base has no domains yet)")
+        descriptions = kb_config.get("domain_descriptions") or {}
+        if tags and descriptions:
+            def _desc(t):
+                d = descriptions.get(t) or ""
+                return d.get("description", "") if isinstance(d, dict) else str(d)
+            line += ("; choose only those the article substantively covers, where:\n"
+                     + "\n".join(f"  - {t}: {_desc(t)}" for t in tags if _desc(t)))
         prompt = _TAGGER_DOMAIN_LINE.sub(lambda m: line, prompt, count=1)
     if not uses_sdg(kb_config):
         prompt = re.sub(r"(?m)^(sdg: \[\]|- sdg: .*)\n", "", prompt)
@@ -1092,6 +1099,16 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
             year = str(frontmatter.get("source_year", datetime.date.today().year))
             upsert_year_summary(paths["docs"], year, out_path, page_title,
                                 frontmatter.get("summary", ""))
+        if ((kb_config.get("ingest") or {}).get("domain_synthesis")) and frontmatter.get("domain"):
+            # Verbatim KBs: refresh the synthesis on each domain page this report is tagged with.
+            import domain_synthesis
+            try:
+                domain_synthesis.regenerate(
+                    paths["logs"].parent, framework_path, kb_config,
+                    [str(d) for d in frontmatter["domain"]],
+                    log=lambda m: log(enrich_log, "INFO", m))
+            except Exception as e:
+                log(enrich_log, "WARN", f"DOMAIN_SYNTHESIS_SKIP {src_path.name}: {e}")
 
         return out_path
 

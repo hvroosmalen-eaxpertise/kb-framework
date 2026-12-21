@@ -165,6 +165,26 @@ Word charts and SmartArt are rendered by docling through LibreOffice; without
 missing, and ingest logs an `IMAGES_PARTIAL` warning. Design notes:
 [`docs/specs/2026-12-17-verbatim-reports-design.md`](docs/specs/2026-12-17-verbatim-reports-design.md).
 
+#### Domain synthesis (verbatim KBs)
+
+Verbatim reports are never merged into domain pages. Instead, with
+
+```yaml
+ingest:
+  domain_synthesis: true
+domain_descriptions:            # also shown to the tagger, so it picks tags well
+  ADOPTION: {title: AI adoption in organisations, description: adoption, ROI and practice}
+```
+
+every ingest regenerates a code-owned block (between `<!-- domain:begin -->` and
+`<!-- domain:end -->`) on each domain page the report is tagged with: a
+**Synthesis** written by the `synthesis` backend from the domain's reports
+(title, year, summary and an excerpt each; agent `agents/domain-synthesis.md`),
+followed by a **Reports** list with link and summary. The hand-written intro above
+the block stays. A missing domain page is created with `content_type: topic`.
+Regenerate all domains at any time with
+`python pipeline/domain_synthesis.py --kb <path> [--domain TAG]`.
+
 #### SDGs (only for KBs that track them)
 
 The `sdg` frontmatter field, the SDG column of the cross-reference matrix and
