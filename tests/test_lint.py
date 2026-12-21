@@ -87,3 +87,35 @@ def test_deep_none_yields_no_findings(tiny_kb: Path, monkeypatch):
     monkeypatch.setattr(lint, "load_agent_prompt", lambda *a, **k: "PROMPT", raising=False)
     monkeypatch.setattr(ingest, "call_claude", lambda *a, **k: "NONE", raising=False)
     assert lint.run_deep(tiny_kb, {}) == []
+
+
+def _a(rel, text, **fm):
+    return {"rel_path": Path(rel), "path": Path(rel), "frontmatter": fm, "text": text}
+
+
+GLOSS = _a("glossary.md", "# Glossary\n\n### Agentic AI\n\nAI that acts.\n")
+
+
+def test_xref_skips_generated_pages_and_marker_blocks():
+    arts = [GLOSS,
+            _a("catalog.md", "Agentic AI pages", generated=True),
+            _a("domains/x/index.md",
+               "Intro.\n<!-- domain:begin -->\nAgentic AI grows.\n<!-- domain:end -->\n")]
+    assert lint.check_missing_xrefs(arts, set()) == []
+    arts.append(_a("domains/y/index.md", "Agentic AI in the intro."))
+    assert [p for _, p, _ in lint.check_missing_xrefs(arts, set())] == ["domains/y/index.md"]
+
+
+def test_xref_skips_verbatim_report_copies_only():
+    cfg = {"ingest": {"verbatim": ["docx"]}}
+    copy = _a("reports/2026/a.md", "Agentic AI", content_type="report", source_file="A.docx")
+    rewrite = _a("reports/2026/b.md", "Agentic AI", content_type="report", source_file="B.pdf")
+    found = [p for _, p, _ in lint.check_missing_xrefs([GLOSS, copy, rewrite], set(), cfg)]
+    assert found == ["reports/2026/b.md"]
+    # Without the verbatim setting every report is still checked.
+    assert len(lint.check_missing_xrefs([GLOSS, copy, rewrite], set())) == 2
+
+
+def test_xref_ignores_headings_and_link_text():
+    arts = [GLOSS, _a("index.md", "# Agentic AI\n\n- [Agentic AI](domains/x/index.md)\n")]
+    assert lint.check_missing_xrefs(arts, set()) == []

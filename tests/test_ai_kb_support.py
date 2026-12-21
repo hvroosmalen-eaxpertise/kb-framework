@@ -375,3 +375,11 @@ def test_build_input_spreads_the_budget(tmp_path: Path):
     text = ds.build_input("AGENTS", "AI agents", "agents", reports)
     assert text.count("=== R") == 3
     assert len(text) < ds.TOTAL_CHARS + 2000
+
+
+def test_tagger_prompt_adds_the_kbs_report_types():
+    prompt = ingest.tagger_prompt(FW, {"domains": {"ADOPTION": "x"},
+                                       "report_types": ["survey", "statistics"]})
+    assert 'report_type: ""' in prompt
+    assert "- report_type: for a report, one of survey | statistics" in prompt
+    assert "report_type" not in ingest.tagger_prompt(FW, {"domains": {"ADOPTION": "x"}})

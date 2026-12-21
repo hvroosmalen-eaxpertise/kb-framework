@@ -76,7 +76,7 @@ content.
 | [`rebuild.py`](pipeline/rebuild.py) | Run `mkdocs build` and optionally commit + push the result |
 | [`query.py`](pipeline/query.py) | Regenerate derived artefacts: `--synthesis`, `--cross-ref`, `--model`, `--catalog`, `--sdg-summary` (SDG KBs only) |
 | [`backfill_figures.py`](pipeline/backfill_figures.py) | Add the Figures section to pages ingested before figures existed (`--dry-run`, `--only <name>`) |
-| [`lint.py`](pipeline/lint.py) | Health-check the KB: orphans, stale/dangling sources, missing cross-refs; `--deep` adds contradiction detection |
+| [`lint.py`](pipeline/lint.py) | Health-check the KB: orphans, stale/dangling sources, missing cross-refs (only in hand-written text: generated pages, verbatim report copies, code-owned blocks, headings and link text are skipped); `--deep` adds contradiction detection |
 | [`bootstrap.py`](pipeline/bootstrap.py) | Build a structured wiki from scratch toward the `mkdocs.yml` nav blueprint (`--clean` for a true reset) |
 | [`usage.py`](pipeline/usage.py) | Token-usage accounting for every Claude call; tally a run with `--kb <path>` |
 | [`chat.py`](pipeline/chat.py) | Local "Ask the KB" chatbot: `serve` (index + API), `index [--full]`, `ask "question"`. See [Ask the KB chatbot](#ask-the-kb-chatbot) |
@@ -109,7 +109,9 @@ On success the pipeline:
    tagger only offers the `domain` tags of the KB being ingested (its
    `config/kb.yaml` `domains:` keys); with `domains: {}` it leaves `domain: []`,
    so every source becomes a report. A KB without a `domains` key gets the
-   legacy prompt from `agents/tagger.md` unchanged
+   legacy prompt from `agents/tagger.md` unchanged. An optional `report_types:`
+   list in `kb.yaml` adds a `report_type` field with those values, so new report
+   pages arrive typed (the lint flags reports without one)
 4. Writes the enriched Markdown to `docs/` in the knowledge base. For PDFs, every
    meaningful picture/diagram is saved to `docs/assets/figures/<source>/fig-NN.png`
    and listed, with caption and page number, in a code-owned **Figures** section at
