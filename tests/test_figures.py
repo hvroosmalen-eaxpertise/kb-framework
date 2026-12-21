@@ -102,3 +102,19 @@ def test_is_decorative_keeps_captioned_and_inner_pictures():
     assert not is_decorative("Figure 5.1 Example", 0.9, 30, 1, 152, 0.8)
     # an uncaptioned small picture in the middle of the document is kept
     assert not is_decorative("", 0.1, 60, 1, 152, 0.8)
+
+
+def test_find_libreoffice_prefers_env_then_path_then_default(tmp_path, monkeypatch):
+    import shutil as _sh
+    fake = tmp_path / "soffice.exe"
+    fake.write_text("")
+    monkeypatch.setenv("DOCLING_LIBREOFFICE_CMD", str(fake))
+    assert figures.find_libreoffice() == str(fake)
+    monkeypatch.delenv("DOCLING_LIBREOFFICE_CMD")
+    monkeypatch.setattr(_sh, "which", lambda name: None)
+    monkeypatch.setattr(figures, "_LIBREOFFICE_DEFAULTS", (str(tmp_path / "nope"), str(fake)))
+    assert figures.find_libreoffice() == str(fake)
+    monkeypatch.setattr(figures, "_LIBREOFFICE_DEFAULTS", ())
+    assert figures.find_libreoffice() is None
+    monkeypatch.setattr(_sh, "which", lambda name: "/usr/bin/soffice" if name == "soffice" else None)
+    assert figures.find_libreoffice() == "/usr/bin/soffice"
