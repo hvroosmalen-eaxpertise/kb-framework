@@ -80,6 +80,7 @@ content.
 | [`bootstrap.py`](pipeline/bootstrap.py) | Build a structured wiki from scratch toward the `mkdocs.yml` nav blueprint (`--clean` for a true reset) |
 | [`usage.py`](pipeline/usage.py) | Token-usage accounting for every Claude call; tally a run with `--kb <path>` |
 | [`chat.py`](pipeline/chat.py) | Local "Ask the KB" chatbot: `serve` (index + API), `index [--full]`, `ask "question"`. See [Ask the KB chatbot](#ask-the-kb-chatbot) |
+| [`chat_autostart.py`](pipeline/chat_autostart.py) | Lets a KB's `hooks.py` start and stop the chat server together with `mkdocs serve` |
 | [`sln_sync.py`](pipeline/sln_sync.py) | Mirror `docs/` into a Visual Studio solution's folders; idempotent, opt-in (no-op without a `.sln`). Runs at the end of `ingest.py` and standalone via `--kb <path>` |
 
 ### Ingesting a document
@@ -278,9 +279,31 @@ chat:
   temperature: 0.2
   max_tokens: 1024
   timeout: 300
+  autostart: true            # start with `mkdocs serve` (needs the hooks.py lines below)
   chunk_chars: 1500
   exclude: [catalog.md, cross-reference-matrix.md, tags.md]
 ```
+
+**Start it with `mkdocs serve`.** A KB can let `mkdocs serve` start the chat
+server too, so one command gives the site and a working chat button. Add to
+the KB's `hooks.py` (it already finds kb-framework for `mermaid-toolbar.js`):
+
+```python
+sys.path.insert(0, str(FRAMEWORK / "pipeline"))
+import chat_autostart
+
+def on_startup(command, dirty):
+    chat_autostart.start(Path(__file__).parent, command)
+
+def on_shutdown():
+    chat_autostart.stop()
+```
+
+[`chat_autostart.py`](pipeline/chat_autostart.py) starts the server only for
+`mkdocs serve` (never for `build` or `gh-deploy`), only when `kb.yaml` has a
+`chat:` block without `autostart: false`, and not when something already
+listens on `chat.port`. Its output goes to `logs/chat-server.log`; stopping
+mkdocs stops it.
 
 To show the widget, the KB adds two scripts to `mkdocs.yml`:
 
