@@ -271,7 +271,7 @@ Settings, all optional, in `config/kb.yaml` (defaults shown):
 chat:
   port: 8001                  # give each KB its own port
   model: qwen3.5:4b           # writes the answers (fits a 6 GB GPU)
-  embed_model: nomic-embed-text
+  embed_model: nomic-embed-text # English-centric; bge-m3 is multilingual (Dutch questions)
   host: http://localhost:11434
   top_k: 6                    # chunks per question
   num_ctx: 8192
