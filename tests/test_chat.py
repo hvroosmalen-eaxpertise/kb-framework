@@ -232,3 +232,13 @@ def test_ollama_unreachable_gives_clear_error(kb):
     cfg["timeout"] = 2
     with pytest.raises(RuntimeError, match="Ollama unreachable"):
         chat.ollama_embed(["x"], cfg)
+
+
+def test_task_prefixes_only_for_nomic():
+    c = {"title": "T", "heading": "H", "text": "body"}
+    nomic = {"embed_model": "nomic-embed-text"}
+    bge = {"embed_model": "bge-m3"}
+    assert chat._doc_text(c, nomic).startswith("search_document: T - H")
+    assert chat._query_text("q", nomic) == "search_query: q"
+    assert chat._doc_text(c, bge) == "T - H\nbody"
+    assert chat._query_text("q", bge) == "q"

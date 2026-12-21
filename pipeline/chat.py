@@ -229,14 +229,20 @@ def ollama_chat(system: str, user: str, cfg: dict) -> str:
     return content
 
 
-# nomic-embed-text is trained with these task prefixes; other models ignore them.
-def _doc_text(c: dict) -> str:
+# nomic-embed-text is trained with these task prefixes; other embedding models
+# (bge-m3, a multilingual one that suits Dutch questions) get the plain text.
+def _uses_prefixes(cfg: dict) -> bool:
+    return str(cfg.get("embed_model", "")).startswith("nomic-embed")
+
+
+def _doc_text(c: dict, cfg: dict) -> str:
     head = c["title"] + (f" - {c['heading']}" if c["heading"] else "")
-    return f"search_document: {head}\n{c['text']}"
+    text = f"{head}\n{c['text']}"
+    return f"search_document: {text}" if _uses_prefixes(cfg) else text
 
 
-def _query_text(q: str) -> str:
-    return f"search_query: {q}"
+def _query_text(q: str, cfg: dict) -> str:
+    return f"search_query: {q}" if _uses_prefixes(cfg) else q
 
 
 # ── Index ───────────────────────────────────────────────────────────────────────
@@ -299,7 +305,7 @@ def build_index(cfg: dict, old: Index | None = None, embed=ollama_embed,
     new_chunks = [c for r in changed for c in page_chunks(r, texts[r], cfg["chunk_chars"])]
     for start in range(0, len(new_chunks), batch):
         part = new_chunks[start:start + batch]
-        parts.append(embed([_doc_text(c) for c in part], cfg))
+        parts.append(embed([_doc_text(c, cfg) for c in part], cfg))
         if log and len(new_chunks) > batch:
             log(f"  embedded {min(start + batch, len(new_chunks))}/{len(new_chunks)} chunks")
     chunks += new_chunks
@@ -346,7 +352,7 @@ def answer(question: str, index: Index, cfg: dict, top_k: int | None = None,
         raise ValueError("empty question")
     if not index.chunks:
         return {"answer": "The knowledge base index is empty.", "citations": []}
-    qvec = embed([_query_text(question)], cfg)[0]
+    qvec = embed([_query_text(question, cfg)], cfg)[0]
     hits = index.search(qvec, int(top_k or cfg["top_k"]))
     text = chat(SYSTEM_PROMPT.format(name=cfg["name"]), build_prompt(question, hits), cfg)
     return {"answer": text, "citations": citations(hits)}
