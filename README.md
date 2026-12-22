@@ -65,12 +65,13 @@ content.
 |---|---|
 | [`assets/javascripts/mermaid-toolbar.js`](assets/javascripts/mermaid-toolbar.js) | Client-side Mermaid diagram rendering with a toolbar (Copy source, Download SVG, Open SVG). Used by KBs that render ` ```mermaid ` blocks without relying on the MkDocs Material theme built-in loader. |
 | [`assets/javascripts/kb-chat.js`](assets/javascripts/kb-chat.js) | "Ask the KB" chat widget that talks to the local chat API of [`chat.py`](pipeline/chat.py). See [Ask the KB chatbot](#ask-the-kb-chatbot). |
+| [`assets/javascripts/kb-upload.js`](assets/javascripts/kb-upload.js) | "Add a source" page: upload documents or enter a web address, served by [`upload.py`](pipeline/upload.py). See [Add a source page](#add-a-source-page). |
 
 ## Pipeline Scripts
 
 | Script | Usage |
 |---|---|
-| [`ingest.py`](pipeline/ingest.py) | Process sources (`.pdf`, `.docx` or `.md`) from `pipeline/inbox/` → enriched Markdown in `docs/` |
+| [`ingest.py`](pipeline/ingest.py) | Process sources (`.pdf`, `.docx`, `.md` or `.html`) from `pipeline/inbox/` → enriched Markdown in `docs/` |
 | [`orchestrate.py`](pipeline/orchestrate.py) | Everyday loop: ingest the inbox, then finalise (regenerate → scaffold → reconcile links → lint → strict build → commit → push) |
 | [`finalize.py`](pipeline/finalize.py) | The finalise sequence on its own (no ingest); shared by `orchestrate.py` and `bootstrap.py`. Use `--no-push` to commit for review. Note: regenerate still makes paid Claude calls (`--model`/`--synthesis`), so this is *not* free even without ingest |
 | [`rebuild.py`](pipeline/rebuild.py) | Run `mkdocs build` and optionally commit + push the result |
@@ -81,13 +82,16 @@ content.
 | [`usage.py`](pipeline/usage.py) | Token-usage accounting for every Claude call; tally a run with `--kb <path>` |
 | [`chat.py`](pipeline/chat.py) | Local "Ask the KB" chatbot: `serve` (index + API), `index [--full]`, `ask "question"`. See [Ask the KB chatbot](#ask-the-kb-chatbot) |
 | [`chat_autostart.py`](pipeline/chat_autostart.py) | Lets a KB's `hooks.py` start and stop the chat server together with `mkdocs serve` |
+| [`upload.py`](pipeline/upload.py) | Local server behind the wiki's "Add a source" page. See [Add a source page](#add-a-source-page) |
+| [`upload_autostart.py`](pipeline/upload_autostart.py) | Starts and stops the upload server together with `mkdocs serve` |
 | [`sln_sync.py`](pipeline/sln_sync.py) | Mirror `docs/` into a Visual Studio solution's folders; idempotent, opt-in (no-op without a `.sln`). Runs at the end of `ingest.py` and standalone via `--kb <path>` |
 
 ### Ingesting a document
 
 ```bash
-python pipeline/ingest.py --kb <path-to-kb>             # all .pdf/.docx/.md in inbox/
-python pipeline/ingest.py --kb <path-to-kb> --file <source>  # one .pdf, .docx or .md
+python pipeline/ingest.py --kb <path-to-kb>             # all .pdf/.docx/.md/.html in inbox/
+python pipeline/ingest.py --kb <path-to-kb> --file <source>  # one source
+python pipeline/ingest.py --kb <path-to-kb> --file <source> --source-url <url>  # and keep its address
 ```
 
 Requires `ANTHROPIC_API_KEY` in the KB root `.env` file **only if** any `enrich:`
@@ -99,6 +103,12 @@ treated as authored content**: the body is preserved verbatim (no Wikipedia-styl
 rewrite) and the tagger only fills missing required fields (`content_type`,
 `domain`, `status`) — the author wins on every conflict. PDFs, Word documents, and Markdown
 *without* frontmatter, are treated as raw and go through the full rewrite + tag path.
+
+Web pages (`.html`) need `pip install trafilatura`, which takes the article out of the
+page (no menus or footers). Its title, publication year and address go into the
+frontmatter (`source_url`). With `html` in `ingest.verbatim` the article is copied 1:1
+and its PNG, JPEG, GIF and WebP images are saved under `docs/assets/figures/<source>/`;
+other images keep their web address.
 
 On success the pipeline:
 1. Extracts content (PDF → `docling`, with `pypdf` as last-resort fallback; MD → read verbatim), then guards
@@ -327,6 +337,36 @@ questions with the up and down arrow keys. The API has `GET /health`,
 `POST /query {q, top_k?}` and `POST /reindex {full?}`.
 Design notes:
 [`docs/specs/2026-12-21-chat-design.md`](docs/specs/2026-12-21-chat-design.md).
+
+### Add a source page
+
+A KB can get a wiki page where you upload documents or enter a web address, and
+follow the ingest. `upload.py` puts the source in `pipeline/inbox/` and runs
+`ingest.py` on it, one source at a time. Nothing is pushed.
+
+1. In `config/kb.yaml` (all keys optional, defaults shown):
+   ```yaml
+   upload:
+     port: 8005              # give each KB its own port
+     max_mb: 100
+     download_timeout: 60
+     autostart: true
+   ```
+2. In `hooks.py`, call `upload_autostart.start(...)` and `.stop()` next to the
+   `chat_autostart` calls, and copy `kb-upload.js` like `kb-chat.js`.
+3. A page in the nav with `<div id="kb-upload"></div>`, and in `mkdocs.yml`:
+   ```yaml
+   extra_javascript:
+   - assets/javascripts/kb-upload-config.js   # window.KB_UPLOAD = { api: "http://localhost:8005" };
+   - assets/javascripts/kb-upload.js          # copied from kb-framework by hooks.py
+   ```
+
+Without autostart: `python ../kb-framework/pipeline/upload.py --kb . serve`.
+The server listens on 127.0.0.1 and refuses requests from other web sites; on a
+published site the page only says that adding sources works locally. A source whose
+page name already exists is refused unless you choose to replace it. Job output is in
+`logs/uploads/`. Design notes:
+[`docs/specs/2026-12-22-upload-design.md`](docs/specs/2026-12-22-upload-design.md).
 
 ### Rebuilding the site
 
