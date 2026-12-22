@@ -6,8 +6,9 @@ tagged. Authored MD (carrying its own leading frontmatter) is preserved verbatim
 with the tagger only filling missing required fields.
 
 Usage:
-    python ingest.py --kb <path-to-kb>            # process all .pdf/.docx/.md in inbox/
-    python ingest.py --kb <path> --file <source>  # process one .pdf, .docx or .md
+    python ingest.py --kb <path-to-kb>            # process all .pdf/.docx/.md/.html in inbox/
+    python ingest.py --kb <path> --file <source>  # process one source
+    python ingest.py --kb <path> --file <source> --source-url <url>  # and record where it came from
 """
 
 import os
@@ -27,6 +28,7 @@ from dotenv import load_dotenv
 import usage
 import mkdocs_yaml
 import figures
+import webpage
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
@@ -87,7 +89,7 @@ def extract_content(src_path: Path, fig_cfg: dict | None = None) -> str:
     """Raw Markdown for a source, dispatched by extension.
 
     `.pdf` → docling/pypdf extraction; `.docx` → docling; `.md` → the file
-    *is* the content; anything else is unsupported and routed to failed/ by
+    *is* the content; `.html` → its article text; anything else is unsupported and routed to failed/ by
     the caller.
     """
     suffix = src_path.suffix.lower()
@@ -97,10 +99,12 @@ def extract_content(src_path: Path, fig_cfg: dict | None = None) -> str:
         return extract_docx(src_path)
     if suffix == ".md":
         return src_path.read_text(encoding="utf-8")
+    if suffix == ".html":
+        return webpage.extract(src_path.read_bytes())[0]
     raise RuntimeError(f"Unsupported source type: {src_path.suffix} ({src_path.name})")
 
 
-SOURCE_SUFFIXES = (".pdf", ".docx", ".md")
+SOURCE_SUFFIXES = (".pdf", ".docx", ".md", ".html")
 
 
 def extract_docx(docx_path: Path) -> str:
@@ -115,7 +119,7 @@ def extract_docx(docx_path: Path) -> str:
 
 
 def discover_sources(inbox: Path, file_arg: str | None):
-    """Sources to ingest: a single --file, else every .pdf, .docx and .md in the inbox.
+    """Sources to ingest: a single --file, else every .pdf, .docx, .md and .html in the inbox.
     Word lock files (``~$name.docx``) are skipped."""
     if file_arg:
         return [Path(file_arg)]
@@ -969,7 +973,8 @@ def _inline_images(src_path: Path, article_md: str, out_path: Path, paths: dict,
 
 # ── Main ingest ────────────────────────────────────────────────────────────────
 
-def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: dict):
+def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: dict,
+                  source_url: str | None = None):
     ingest_log  = paths["logs"] / "ingestion.log"
     enrich_log  = paths["logs"] / "enrichment.log"
     source_name = src_path.stem.lower().replace(" ", "-")
@@ -979,9 +984,14 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
     log(ingest_log, "INFO", f"START {src_path.name}")
 
     try:
-        # 1. Extract raw content (PDF → docling/pypdf; MD → verbatim)
+        # 1. Extract raw content (PDF → docling/pypdf; MD → verbatim; HTML → article text)
         fig_cfg = figures.resolve_figures(kb_config)
-        raw_content = extract_content(src_path, fig_cfg)
+        is_html = src_path.suffix.lower() == ".html"
+        web_meta = {}
+        if is_html:
+            raw_content, web_meta = webpage.extract(src_path.read_bytes(), source_url)
+        else:
+            raw_content = extract_content(src_path, fig_cfg)
         size_k = len(raw_content) // 1000
         log(ingest_log, "INFO", f"EXTRACTED {size_k}K chars from {src_path.name}")
         if size_k > 500:
@@ -1008,7 +1018,8 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
         # 2-3. Authored MD (has frontmatter) is preserved; raw content is
         # rewritten Wikipedia-style and tagged. The presence of a leading
         # frontmatter block is the only signal.
-        existing_fm, body, malformed = parse_source_frontmatter(raw_content)
+        existing_fm, body, malformed = (({}, raw_content, False) if is_html
+                                        else parse_source_frontmatter(raw_content))
         if malformed:
             log(enrich_log, "WARN", f"MALFORMED_FM {src_path.name}: leading block ignored, treated as raw")
         if existing_fm and not body:
@@ -1022,6 +1033,10 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
         frontmatter.setdefault("date_added", datetime.date.today().isoformat())
         frontmatter["date_updated"] = datetime.date.today().isoformat()
         frontmatter["source_file"] = src_path.name
+        # A web page states its own title, date and address; that beats the tagger's reading.
+        frontmatter.update(web_meta)
+        if webpage.is_web_url(source_url):
+            frontmatter["source_url"] = source_url
         log(enrich_log, "INFO", f"TAGGED {src_path.name} → domain={frontmatter.get('domain')}")
 
         # 4. Determine target and assemble content (Layer 1: domain merge)
@@ -1060,6 +1075,13 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
                 # 1:1 copy: pictures go back in place instead of a Figures section.
                 article_md  = _inline_images(src_path, article_md, out_path, paths, fig_cfg,
                                              fig_slug, ingest_log)
+                new_section = ""
+            elif verbatim and is_html:
+                article_md, saved, remote = webpage.localise_images(
+                    article_md, paths["docs"] / "assets" / "figures" / fig_slug, out_path,
+                    int(fig_cfg.get("max_per_source", 60)))
+                log(ingest_log, "INFO",
+                    f"IMAGES {saved} saved, {remote} left on the web for {src_path.name}")
                 new_section = ""
             else:
                 new_section = _figures_section(src_path, out_path, paths, fig_cfg, fig_slug,
@@ -1134,8 +1156,12 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--kb", required=True, help="Path to KB root folder")
-    parser.add_argument("--file", help="Process a single source file (.pdf, .docx or .md)")
+    parser.add_argument("--file", help="Process a single source file (.pdf, .docx, .md or .html)")
+    parser.add_argument("--source-url", help="Web address the --file came from "
+                        "(kept as source_url in the page's frontmatter)")
     args = parser.parse_args()
+    if args.source_url and not args.file:
+        parser.error("--source-url needs --file")
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1151,13 +1177,13 @@ def main():
 
     sources = discover_sources(paths["inbox"], args.file)
     if not sources:
-        print("No .pdf, .docx or .md sources found in inbox.")
+        print("No .pdf, .docx, .md or .html sources found in inbox.")
         return
 
     ingested = []
     for source in sources:
         try:
-            out = ingest_source(source, paths, framework_path, kb_config)
+            out = ingest_source(source, paths, framework_path, kb_config, args.source_url)
             ingested.append(out)
         except Exception:
             continue
