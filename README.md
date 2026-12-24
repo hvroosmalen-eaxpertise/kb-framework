@@ -267,12 +267,11 @@ machine. By default all of them listen on 127.0.0.1 only. Add a new KB to this t
 |---|---|---|---|
 | EurSuRA-kb | 8000 (MkDocs default) | 8004 | 8006 |
 | Claude-kb | 8001 | 8007 (own chat server) | none |
-| AI-kb | 8002 (`mkdocs serve -a 127.0.0.1:8002`) | 8003 | 8005 |
-| digital-sustainability-kb | 8008 (`mkdocs serve -a 127.0.0.1:8008`) | none | none |
+| AI-kb | 8002 | 8003 | 8005 |
+| digital-sustainability-kb | 8008 | none | none |
 
-The next free port is 8009. AI-kb and digital-sustainability-kb do not set
-`dev_addr` in `mkdocs.yml`, so without `-a` they start on 8000, the port of
-EurSuRA-kb.
+The next free port is 8009. A KB sets its wiki port with `dev_addr` in
+`mkdocs.yml`; without it, `mkdocs serve` starts on 8000, the port of EurSuRA-kb.
 
 Always set `chat.port` and `upload.port` in a KB that uses these servers. The
 defaults in the code are 8001 for the chat and 8005 for the upload helper, and
