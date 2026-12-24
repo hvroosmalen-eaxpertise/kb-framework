@@ -7,7 +7,8 @@
 
 ## Problem
 
-Claude-kb has an "Ask the KB" chat: `api/main.py` (FastAPI, port 8001),
+Claude-kb has an "Ask the KB" chat: `api/main.py` (FastAPI, port 8001
+at the time, 8007 since 2026-12-24),
 `pipeline/index_wiki.py` (Chroma index of `wiki/`) and a widget in
 `overrides/main.html`. All of it lives in Claude-kb, with names, paths, port and
 models hardcoded, so no other KB could use it. It also only adds new chunks to
