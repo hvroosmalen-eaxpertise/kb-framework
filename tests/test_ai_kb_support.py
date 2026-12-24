@@ -383,3 +383,14 @@ def test_tagger_prompt_adds_the_kbs_report_types():
     assert 'report_type: ""' in prompt
     assert "- report_type: for a report, one of survey | statistics" in prompt
     assert "report_type" not in ingest.tagger_prompt(FW, {"domains": {"ADOPTION": "x"}})
+
+
+def test_cross_ref_and_sdg_summary_accept_null_lists(tmp_path: Path):
+    page = tmp_path / "docs" / "reports" / "a.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntitle: A\ncontent_type: report\ndomain: VSME\nsdg: null\ntopics: null\n---\n\nBody.\n",
+                    encoding="utf-8")
+    query.build_cross_ref(tmp_path, sdg=True)
+    text = (tmp_path / "docs" / "cross-reference-matrix.md").read_text(encoding="utf-8")
+    assert "| [A](reports/a.md) | VSME |  |  |" in text
+    query.build_sdg_summary(tmp_path)

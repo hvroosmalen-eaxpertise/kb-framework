@@ -56,3 +56,36 @@ def test_tagger_yaml_salvages_known_keys():
 def test_tagger_yaml_ignores_text_after_closing_rule():
     fm = ingest.parse_tagger_yaml("title: T\ncontent_type: report\n---\nNot: [yaml")
     assert fm == {"title": "T", "content_type": "report"}
+
+
+def test_compact_tables_only_touches_table_rows():
+    text = "Prose  with   spaces\n    code  block\n| a      | b     |\n|--------|-------|\n"
+    out = ingest.compact_tables(text)
+    assert out == "Prose  with   spaces\n    code  block\n| a | b |\n|---|---|\n"
+
+
+def test_failed_section_is_split_and_a_failing_half_skipped(monkeypatch):
+    calls = []
+
+    def fake(task, prompt, user, cfg, label=""):
+        calls.append(label)
+        if label == "wikipedia-style":
+            return "# Title\n\nLead.\n\n## References\n\n[^1]: a.pdf."
+        if label in ("wikipedia-section 2/3", "wikipedia-section 2/3 half 2"):
+            raise RuntimeError("ollama backend HTTP 500: token repeat limit reached")
+        return f"## Out {label}\n\nText."
+    monkeypatch.setattr(ingest, "enrich_call", fake)
+    raw = "".join(f"## S{i}\n\n" + ("x " * 1500 + "\n\n") * 2 for i in range(3))
+    out = ingest.rewrite_full(raw, FW, "m", {"rewrite": {"chunk_chars": 7000}})
+    assert "wikipedia-section 2/3 half 1" in calls and "wikipedia-section 2/3 half 2" in calls
+    assert "## Out wikipedia-section 2/3 half 1" in out
+    assert "## Out wikipedia-section 3/3" in out
+
+
+def test_failing_lead_chunk_still_fails(monkeypatch):
+    def fake(task, prompt, user, cfg, label=""):
+        raise RuntimeError("down")
+    monkeypatch.setattr(ingest, "enrich_call", fake)
+    import pytest
+    with pytest.raises(RuntimeError):
+        ingest.rewrite_full("short", FW, "m", {})

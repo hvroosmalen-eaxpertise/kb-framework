@@ -180,6 +180,17 @@ def uses_sdg(kb_config: dict | None) -> bool:
     return any(str(k).upper() == "SDG" for k in (cfg.get("domains") or {}))
 
 
+def _as_list(value) -> list:
+    """A frontmatter list field as a list of strings: a missing or empty
+    field (``topics: null``, which local taggers write) is ``[]`` and a single
+    value becomes a one-item list."""
+    if not value:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value]
+    return [str(value)]
+
+
 def build_cross_ref(kb_root: Path, sdg: bool = True):
     docs_path = kb_root / "docs"
     articles  = load_articles(docs_path)
@@ -190,9 +201,9 @@ def build_cross_ref(kb_root: Path, sdg: bool = True):
         if not fm:
             continue
         title   = fm.get("title", a["rel_path"].as_posix())
-        domains = ", ".join(fm.get("domain", []))
-        sdgs    = ", ".join(fm.get("sdg", []))
-        topics  = ", ".join(fm.get("topics", [])[:4])
+        domains = ", ".join(_as_list(fm.get("domain")))
+        sdgs    = ", ".join(_as_list(fm.get("sdg")))
+        topics  = ", ".join(_as_list(fm.get("topics"))[:4])
         cells = [f"[{title}]({a['rel_path'].as_posix()})", domains] + ([sdgs] if sdg else []) + [topics]
         rows.append("| " + " | ".join(cells) + " |")
 
@@ -224,7 +235,7 @@ def build_sdg_summary(kb_root: Path):
             continue
         title = fm.get("title", a["rel_path"].as_posix())
         rel_path = a["rel_path"].as_posix()
-        sdgs = fm.get("sdg", [])
+        sdgs = _as_list(fm.get("sdg"))
         if not sdgs:
             sdgs = ["Generic"]
         for sdg in sdgs:
