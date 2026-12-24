@@ -32,6 +32,8 @@ that provides information to be ingested."
   `[[wikilinks]]` in the article text are escaped, so a page cannot run scripts in the wiki.
 - **Same name is refused** (compared by page name) unless the user chooses to replace,
   because ingest would overwrite the existing page silently.
+- **Port.** Each KB sets its own `upload.port`: 8005 for AI-kb, 8006 for EurSuRA-kb.
+  A page that points to another KB's port would add its sources there.
 - **Access.** Listens on 127.0.0.1; requests with a non-local `Origin` or `Host` get 403.
 
 ## Known limits

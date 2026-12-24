@@ -258,6 +258,25 @@ The Ollama backend supports an optional `timeout` key (seconds, default 1200)
 for slow hardware or large sources. PDFs exceeding 500K extracted characters
 trigger a `LARGE_SOURCE` warning at ingestion time.
 
+### Local ports
+
+Each KB has its own ports, so the wikis can run next to each other on one
+machine. By default all of them listen on 127.0.0.1 only. Add a new KB to this table.
+
+| KB | Wiki | Ask the KB chat | Add a source helper |
+|---|---|---|---|
+| EurSuRA-kb | 8000 (MkDocs default) | 8004 | 8006 |
+| Claude-kb | 8001 | 8007 (own chat server) | none |
+| AI-kb | 8002 | 8003 | 8005 |
+| digital-sustainability-kb | 8008 | none | none |
+
+The next free port is 8009. A KB sets its wiki port with `dev_addr` in
+`mkdocs.yml`; without it, `mkdocs serve` starts on 8000, the port of EurSuRA-kb.
+
+Always set `chat.port` and `upload.port` in a KB that uses these servers. The
+defaults in the code are 8001 for the chat and 8005 for the upload helper, and
+those ports belong to Claude-kb's wiki and AI-kb's upload helper.
+
 ### Ask the KB chatbot
 
 A KB can get a chat widget that answers questions from its own pages, with
@@ -286,7 +305,7 @@ Settings, all optional, in `config/kb.yaml` (defaults shown):
 
 ```yaml
 chat:
-  port: 8001                  # give each KB its own port
+  port: 8001                  # always set your own: 8001 is Claude-kb's wiki, see Local ports
   model: qwen3.5:4b           # writes the answers (fits a 6 GB GPU)
   embed_model: nomic-embed-text # English-centric; bge-m3 is multilingual (Dutch questions)
   host: http://localhost:11434
@@ -347,7 +366,7 @@ follow the ingest. `upload.py` puts the source in `pipeline/inbox/` and runs
 1. In `config/kb.yaml` (all keys optional, defaults shown):
    ```yaml
    upload:
-     port: 8005              # give each KB its own port
+     port: 8005              # always set your own: 8005 is AI-kb's, see Local ports
      max_mb: 100
      download_timeout: 60
      autostart: true
