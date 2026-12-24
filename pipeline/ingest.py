@@ -577,6 +577,52 @@ def _insert_before_tail(article: str, extra: str) -> str:
     return article[:m.start()].rstrip() + "\n\n" + extra + "\n\n" + article[m.start():]
 
 
+_TABLE_PAD_RE = re.compile(r"[ \t]{2,}")
+_TABLE_RULE_RE = re.compile(r"-{4,}")
+
+
+def compact_tables(text: str) -> str:
+    """Squeeze the padding docling puts in Markdown table rows (cells padded
+    with spaces to the widest cell, rules of hundreds of dashes). Only lines
+    that start with ``|`` change, so prose and code keep their spacing. Wide
+    tables can triple a source's length, and every extra chunk is an extra
+    slow model call (EurSuRA VSME Basis for Conclusions: 1.23M chars)."""
+    out = []
+    for line in text.split("\n"):
+        if line.lstrip().startswith("|"):
+            line = _TABLE_RULE_RE.sub("---", _TABLE_PAD_RE.sub(" ", line))
+        out.append(line)
+    return "\n".join(out)
+
+
+def _halves(text: str) -> tuple[str, str]:
+    mid = len(text) // 2
+    cut = text.rfind("\n\n", 0, mid)
+    cut = cut if cut > 0 else mid
+    return text[:cut], text[cut:]
+
+
+def _rewrite_section(prompt: str, head: str, chunk: str, enrich_cfg: dict,
+                     label: str) -> list[str]:
+    """Rewrite one later chunk. A chunk the model cannot finish (a local model
+    stuck in a repetition loop, a timeout) is retried as two halves; a half
+    that still fails is skipped with a warning, so one bad passage no longer
+    sends the whole source to pipeline/failed/ after hours of work."""
+    try:
+        return [enrich_call("rewrite", prompt, f"{head}\n\n---\n\n{chunk}",
+                            enrich_cfg, label=label)]
+    except Exception as e:
+        print(f"WARN {label} failed ({str(e)[:120]}); retrying as two halves", flush=True)
+    outs = []
+    for n, half in enumerate(_halves(chunk), start=1):
+        try:
+            outs.append(enrich_call("rewrite", prompt, f"{head}\n\n---\n\n{half}",
+                                    enrich_cfg, label=f"{label} half {n}"))
+        except Exception as e:
+            print(f"WARN SECTION_SKIPPED {label} half {n}: {str(e)[:120]}", flush=True)
+    return outs
+
+
 def rewrite_full(raw_content: str, framework_path: Path, source_meta: str,
                  enrich_cfg: dict) -> str:
     """Rewrite the whole source Wikipedia-style.
@@ -588,7 +634,7 @@ def rewrite_full(raw_content: str, framework_path: Path, source_meta: str,
     ``enrich.rewrite.max_chunks`` caps the number of chunks (``None`` = all).
     """
     cfg = {**DEFAULT_REWRITE, **(enrich_cfg.get("rewrite") or {})}
-    chunks = split_chunks(raw_content, int(cfg["chunk_chars"]))
+    chunks = split_chunks(compact_tables(raw_content), int(cfg["chunk_chars"]))
     if cfg.get("max_chunks"):
         chunks = chunks[: int(cfg["max_chunks"])]
     wiki_prompt = load_agent_prompt(framework_path, "wikipedia-style")
@@ -603,13 +649,12 @@ def rewrite_full(raw_content: str, framework_path: Path, source_meta: str,
         "{max_words}", str(cfg["section_words"]))
     parts = []
     for i, chunk in enumerate(chunks[1:], start=2):
-        out = enrich_call(
-            "rewrite", sec_prompt,
-            f"{source_meta}\nArticle title: {title}\nPart {i} of {len(chunks)}\n\n---\n\n{chunk}",
-            enrich_cfg, label=f"wikipedia-section {i}/{len(chunks)}")
-        cleaned = _clean_section(out)
-        if cleaned:
-            parts.append(cleaned)
+        head = f"{source_meta}\nArticle title: {title}\nPart {i} of {len(chunks)}"
+        for out in _rewrite_section(sec_prompt, head, chunk, enrich_cfg,
+                                    f"wikipedia-section {i}/{len(chunks)}"):
+            cleaned = _clean_section(out)
+            if cleaned:
+                parts.append(cleaned)
     return _insert_before_tail(article, "\n\n".join(parts))
 
 
