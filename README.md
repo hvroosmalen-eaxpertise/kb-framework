@@ -223,7 +223,9 @@ concept-map / ontology in `query.py`; `synthesis` — cross-domain insight pages
 `lint` — the `--deep` contradiction check). With no block, all tasks default to
 Claude, so behaviour is unchanged unless a KB opts in. A task routed to Ollama
 fails loud if the daemon is unreachable or the model is missing (no silent
-fallback to paid Claude calls).
+fallback to paid Claude calls). If `host` is this machine and Ollama is not running,
+the ingest (also from the Add a source page) and the generators start it first
+(`pipeline/ollama_start.py`). It keeps running afterwards.
 
 **Backend dispatch is by *type*, not exact name** — `type` is taken from an
 explicit `type:` key, else the backend name prefix (`claude*` / `ollama*`).

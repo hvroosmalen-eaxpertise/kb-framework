@@ -28,6 +28,7 @@ from dotenv import load_dotenv
 import usage
 import mkdocs_yaml
 import figures
+import ollama_start
 import webpage
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
@@ -216,6 +217,8 @@ def call_ollama(system_prompt: str, user_content: str, model: str,
                 label: str = "") -> str:
     """Local enrichment via Ollama's /api/chat. Fails loud (no silent fallback).
 
+    When Ollama is not running on this machine, it is started first.
+
     Guards against silent context truncation: if the prompt alone would fill most
     of ``num_ctx``, we raise rather than let Ollama quietly drop the overflow.
 
@@ -248,9 +251,22 @@ def call_ollama(system_prompt: str, user_content: str, model: str,
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
-    try:
+    def send() -> dict:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read())
+            return json.loads(resp.read())
+
+    try:
+        try:
+            body = send()
+        except urllib.error.URLError as e:
+            if not ollama_start.can_start(host, e.reason):
+                raise
+            try:
+                ollama_start.start(host)
+            except RuntimeError as failed:
+                raise RuntimeError(
+                    f"ollama backend unreachable at {host} ({label}): {failed}") from e
+            body = send()
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")
         raise RuntimeError(
