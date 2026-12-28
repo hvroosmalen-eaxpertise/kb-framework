@@ -394,3 +394,28 @@ def test_cross_ref_and_sdg_summary_accept_null_lists(tmp_path: Path):
     text = (tmp_path / "docs" / "cross-reference-matrix.md").read_text(encoding="utf-8")
     assert "| [A](reports/a.md) | VSME |  |  |" in text
     query.build_sdg_summary(tmp_path)
+
+
+# ── topics written as plain text by a local model ──────────────────────────────
+
+@pytest.mark.parametrize("value, expected", [
+    ("ghg-emissions scopes emission-factors", ["ghg-emissions", "scopes", "emission-factors"]),
+    ("climate change, scope 3; reporting", ["climate change", "scope 3", "reporting"]),
+    ("[ghg, 2026]", ["ghg", "2026"]),
+    ("null", []),
+])
+def test_parse_tagger_yaml_makes_topics_a_list(value, expected):
+    fm = ingest.parse_tagger_yaml(f"title: T\ncontent_type: standard\ntopics: {value}\n")
+    assert fm["topics"] == expected
+
+
+def test_parse_tagger_yaml_without_topics_adds_none():
+    assert "topics" not in ingest.parse_tagger_yaml("title: T\n")
+
+
+def test_merge_frontmatter_accepts_topics_as_text():
+    # `can only concatenate list (not "str") to list` failed the ingest after the merge.
+    fm = ingest.merge_frontmatter({"topics": ["ghg", "scopes"]}, {"topics": "scopes boundaries"}, "a.html")
+    assert fm["topics"] == ["ghg", "scopes", "boundaries"]
+    fm = ingest.merge_frontmatter({"topics": "ghg scopes"}, {"topics": ["boundaries"]}, "a.html")
+    assert fm["topics"] == ["ghg", "scopes", "boundaries"]

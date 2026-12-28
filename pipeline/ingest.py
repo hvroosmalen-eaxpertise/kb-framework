@@ -468,7 +468,27 @@ def _quote_colon_scalars(text: str) -> str:
     return "\n".join(out)
 
 
+def topic_list(value) -> list[str]:
+    """Topics as a list. A local model sometimes writes them as one line of text:
+    split at commas or semicolons or, without those, at spaces (topics are
+    hyphenated keywords, see rules/tagging.md)."""
+    if not value:
+        return []
+    if not isinstance(value, (list, tuple)):
+        text = str(value)
+        value = re.split(r"[,;\n]", text) if re.search(r"[,;\n]", text) else text.split()
+    return [t for t in (str(v).strip() for v in value) if t]
+
+
 def parse_tagger_yaml(text: str) -> dict:
+    """The tagger's YAML as frontmatter, with ``topics`` always a list."""
+    fm = _parse_tagger_yaml(text)
+    if "topics" in fm:
+        fm["topics"] = topic_list(fm["topics"])
+    return fm
+
+
+def _parse_tagger_yaml(text: str) -> dict:
     """Parse the tagger's YAML, salvaging the known keys when a local model
     adds junk (e.g. echoes the whole article as an unquoted ``source_body:``
     value, which breaks YAML). Falls back to a minimal draft report."""
@@ -771,7 +791,7 @@ def merge_frontmatter(existing_fm: dict, new_fm: dict, source_file: str) -> dict
     if source_file not in files:
         files.append(source_file)
     fm["source_files"] = files
-    topics = list(dict.fromkeys((fm.get("topics") or []) + (new_fm.get("topics") or [])))
+    topics = list(dict.fromkeys(topic_list(fm.get("topics")) + topic_list(new_fm.get("topics"))))
     if topics:
         fm["topics"] = topics
     return fm
