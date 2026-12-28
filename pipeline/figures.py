@@ -63,7 +63,7 @@ _SECTION_RE = re.compile(
 @dataclass
 class Figure:
     number: int
-    path: Path          # absolute path of the written PNG
+    path: Path | str    # absolute path of the written image, or its web address (str)
     caption: str
     page: int | None
     description: str
@@ -277,7 +277,8 @@ def render_section(figures: list[Figure], page_path: Path, slug: str,
         return ""
     lines = [_BEGIN.format(slug=slug), "", f"## {heading}", ""]
     for f in figures:
-        rel = os.path.relpath(f.path, page_path.parent).replace("\\", "/")
+        rel = (f.path if isinstance(f.path, str)
+               else os.path.relpath(f.path, page_path.parent).replace("\\", "/"))
         label = f"Figure {f.number}"
         where = f" (p. {f.page})" if f.page else ""
         alt = _alt(f.caption) or f"{label} from {slug}"
