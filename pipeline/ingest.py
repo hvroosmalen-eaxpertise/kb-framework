@@ -1013,15 +1013,22 @@ def _append_changelog(changelog: Path, pdf_name: str, out_path: Path, docs_root:
 # ── Figures (EurSuRA-kb #36) ─────────────────────────────────────────────────
 
 def _figures_section(src_path: Path, out_path: Path, paths: dict, fig_cfg: dict,
-                     slug: str, heading: str, ingest_log: Path) -> str:
-    """Save a PDF's figures under docs/assets/figures/<slug>/ and return the
+                     slug: str, heading: str, ingest_log: Path, web_md: str = "") -> str:
+    """Save the figures of a PDF, or the pictures of a web page (``web_md``, the
+    extracted article), under docs/assets/figures/<slug>/ and return the
     Markdown section for ``out_path``. Never fails the ingest: any problem is
     logged and the page is written without figures."""
-    if src_path.suffix.lower() != ".pdf" or not fig_cfg.get("enabled", True):
+    if src_path.suffix.lower() not in (".pdf", ".html") or not fig_cfg.get("enabled", True):
         return ""
+    out_dir = paths["docs"] / "assets" / "figures" / slug
     try:
+        if src_path.suffix.lower() == ".html":
+            section, saved, remote = webpage.figures_section(
+                web_md, out_dir, out_path, slug, heading, int(fig_cfg.get("max_per_source", 60)))
+            log(ingest_log, "INFO",
+                f"FIGURES {saved} saved, {remote} left on the web for {src_path.name}")
+            return section
         doc = figures.convert_for_kb(src_path, fig_cfg)
-        out_dir = paths["docs"] / "assets" / "figures" / slug
         figs = figures.extract_figures(doc, out_dir, fig_cfg)
     except ImportError:
         log(ingest_log, "WARN", f"FIGURES_SKIP {src_path.name}: docling not installed")
@@ -1068,9 +1075,12 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
         # 1. Extract raw content (PDF → docling/pypdf; MD → verbatim; HTML → article text)
         fig_cfg = figures.resolve_figures(kb_config)
         is_html = src_path.suffix.lower() == ".html"
-        web_meta = {}
+        web_meta, web_md = {}, ""
         if is_html:
             raw_content, web_meta = webpage.extract(src_path.read_bytes(), source_url)
+            if not is_verbatim_source(src_path, kb_config):
+                # Rewritten text: the pictures go in a Figures section, not to the model.
+                web_md, raw_content = raw_content, webpage.strip_images(raw_content)
         else:
             raw_content = extract_content(src_path, fig_cfg)
         size_k = len(raw_content) // 1000
@@ -1142,7 +1152,7 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
             fig_sections.pop(fig_slug, None)
             new_section = _figures_section(src_path, out_path, paths, fig_cfg, fig_slug,
                                            f"Figures from {frontmatter.get('title') or src_path.stem}",
-                                           ingest_log)
+                                           ingest_log, web_md)
             if new_section:
                 fig_sections[fig_slug] = new_section
             fm_block      = "---\n" + yaml.dump(merged_fm, allow_unicode=True, sort_keys=False) + "---\n\n"
@@ -1166,7 +1176,7 @@ def ingest_source(src_path: Path, paths: dict, framework_path: Path, kb_config: 
                 new_section = ""
             else:
                 new_section = _figures_section(src_path, out_path, paths, fig_cfg, fig_slug,
-                                               "Figures", ingest_log)
+                                               "Figures", ingest_log, web_md)
             fm_block      = "---\n" + yaml.dump(frontmatter, allow_unicode=True, sort_keys=False) + "---\n\n"
             final_content = fm_block + figures.upsert_section(article_md, fig_slug, new_section)
 

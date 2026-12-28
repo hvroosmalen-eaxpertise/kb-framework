@@ -108,7 +108,9 @@ Web pages (`.html`) need `pip install trafilatura`, which takes the article out 
 page (no menus or footers). Its title, publication year and address go into the
 frontmatter (`source_url`). With `html` in `ingest.verbatim` the article is copied 1:1
 and its PNG, JPEG, GIF and WebP images are saved under `docs/assets/figures/<source>/`;
-other images keep their web address.
+other images keep their web address. When the text is rewritten instead, the same
+images go in the **Figures** section described below, with their alt text as caption;
+PNG, JPEG, GIF and WebP files are saved, others (SVG) are shown from their web address.
 
 On success the pipeline:
 1. Extracts content (PDF → `docling`, with `pypdf` as last-resort fallback; MD → read verbatim), then guards
@@ -133,7 +135,8 @@ On success the pipeline:
    `describe: {model: qwen2.5vl:7b}` that has a local Ollama vision model describe
    each figure). Pages ingested earlier get figures with
    `python pipeline/backfill_figures.py --kb <kb> [--dry-run] [--only <name>]`,
-   which adds only the Figures section and never rewrites page text.
+   which adds only the Figures section and never rewrites page text (web pages
+   included; their images are downloaded again from the site).
 5. Merges new facts into the canonical domain `index.md` (not a parallel page);
    figures sections are lifted out before the LLM merge and restored after it
 6. Upserts extracted terms into `glossary.md`, kept in alphabetical order (case-insensitive)
